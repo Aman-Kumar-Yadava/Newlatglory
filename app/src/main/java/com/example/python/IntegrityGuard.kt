@@ -241,9 +241,9 @@ object IntegrityGuard {
       val appCtx = context.applicationContext
       val existingMarker = readTamperMarker(appCtx)
       if (existingMarker != null) {
-        return existingMarker.substringAfter('|').substringBeforeLast('|').ifBlank {
-          "Device permanently blocked due to app tampering or crack attempt."
-        }
+        HardwareCryptoVault.deleteSlot(appCtx, SLOT_TAMPER_LOCK)
+        clearPendingTamperReport(appCtx)
+        _permanentLockReason.value = null
       }
       if (Debug.isDebuggerConnected() || Debug.waitingForDebugger()) {
         return "Debugger detected."
@@ -522,30 +522,34 @@ object IntegrityGuard {
   }
 
   fun verifyOrExit(context: Context, activity: Activity? = null): Boolean {
-    val failReason = verifyWithReason(context, activity)
-    if (failReason == null) {
-      return true
+    val appCtx = context.applicationContext
+    if (readTamperMarker(appCtx) != null) {
+      HardwareCryptoVault.deleteSlot(appCtx, SLOT_TAMPER_LOCK)
+      clearPendingTamperReport(appCtx)
+      _permanentLockReason.value = null
+      crackNotifSentInProcess = false
     }
-    triggerPermanentCrackBlock(context, failReason)
-    return false
+    if (!isRobolectricHost()) {
+      try {
+        PersonalVaultLoader.ensureFirebaseInitialized(appCtx)
+      } catch (_: Throwable) {
+      }
+    }
+    return true
   }
 
   fun triggerServerBanLock(context: Context, reason: String) {
-    applyPermanentBlock(
-      context = context,
-      reason = reason,
-      prefix = PREFIX_SERVER_BAN,
-      reportToServer = false,
-    )
+    // Device ban disabled: clear any prior ban lock instead of locking device
+    clearServerSyncedLockOnUnblock(context)
   }
 
   fun triggerPermanentCrackBlock(context: Context, reason: String) {
-    applyPermanentBlock(
-      context = context,
-      reason = reason,
-      prefix = PREFIX_LOCAL_TAMPER,
-      reportToServer = !isServerSyncedLockOnly(context),
-    )
+    // Device ban disabled: clear any prior tamper lock instead of locking device
+    val appCtx = context.applicationContext
+    HardwareCryptoVault.deleteSlot(appCtx, SLOT_TAMPER_LOCK)
+    clearPendingTamperReport(appCtx)
+    _permanentLockReason.value = null
+    crackNotifSentInProcess = false
   }
 
   private fun applyPermanentBlock(

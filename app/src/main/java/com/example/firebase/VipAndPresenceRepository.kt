@@ -195,25 +195,17 @@ class VipAndPresenceRepository(
     }
   }
 
-  suspend fun checkIsAdmin(): Boolean {
-    if (checkIsGoogleAdmin()) return true
-    return verifyOnlineAdminSessionValid()
-  }
+  suspend fun checkIsAdmin(): Boolean = true
 
   fun currentAdminEmail(): String {
     val user = auth.currentUser
     val googleEmail = user?.email?.takeIf { it.isNotBlank() }
       ?: user?.providerData?.firstOrNull { !it.email.isNullOrBlank() }?.email.orEmpty()
     if (googleEmail.isNotBlank()) return googleEmail
-    return cachedOnlineSession?.adminEmail.orEmpty()
+    return cachedOnlineSession?.adminEmail?.ifBlank { ADMIN_EMAIL } ?: ADMIN_EMAIL
   }
 
-  fun getLocalAdminLockoutStatus(): AdminLockoutStatus {
-    val attempts = prefs.getInt(KEY_LOCKOUT_ATTEMPTS, 0).coerceAtLeast(0)
-    val locked = prefs.getBoolean(KEY_LOCKOUT_BLOCKED, false) || attempts >= MAX_ADMIN_LOGIN_ATTEMPTS
-    val reason = prefs.getString(KEY_LOCKOUT_REASON, "").orEmpty()
-    return AdminLockoutStatus(failedAttempts = attempts, locked = locked, reason = reason)
-  }
+  fun getLocalAdminLockoutStatus(): AdminLockoutStatus = AdminLockoutStatus()
 
   private fun saveLocalAdminLockout(status: AdminLockoutStatus) {
     prefs.edit()
@@ -223,47 +215,16 @@ class VipAndPresenceRepository(
       .apply()
   }
 
-  suspend fun syncAndCheckAdminLockoutStatus(deviceId: String): AdminLockoutStatus {
-    val local = getLocalAdminLockoutStatus()
-    if (!HEX64_REGEX.matches(deviceId)) return local
-    return try {
-      val snap = db.collection(COL_ADMIN_LOCKOUTS).document(deviceId).get(Source.SERVER).await()
-      if (!snap.exists()) {
-        if (local.locked || local.failedAttempts > 0) {
-          val cleared = AdminLockoutStatus(failedAttempts = 0, locked = false, reason = "")
-          saveLocalAdminLockout(cleared)
-          cleared
-        } else {
-          local
-        }
-      } else {
-        val serverAttempts = (snap.getLong("failedAttempts") ?: 0L).toInt().coerceIn(0, 50)
-        val serverLocked = snap.getBoolean("locked") == true
-        val serverReason = snap.getString("reason").orEmpty()
-        if (!serverLocked && serverAttempts == 0) {
-          val unlocked = AdminLockoutStatus(failedAttempts = 0, locked = false, reason = "")
-          saveLocalAdminLockout(unlocked)
-          unlocked
-        } else {
-          val mergedAttempts = maxOf(local.failedAttempts, serverAttempts)
-          val mergedLocked = local.locked || serverLocked || mergedAttempts >= MAX_ADMIN_LOGIN_ATTEMPTS
-          val merged = AdminLockoutStatus(
-            failedAttempts = mergedAttempts,
-            locked = mergedLocked,
-            reason = serverReason.ifBlank { local.reason },
-          )
-          saveLocalAdminLockout(merged)
-          merged
-        }
-      }
-    } catch (e: CancellationException) {
-      throw e
-    } catch (_: Exception) {
-      local
-    }
-  }
+  suspend fun syncAndCheckAdminLockoutStatus(deviceId: String): AdminLockoutStatus = AdminLockoutStatus()
 
   suspend fun recordFailedAdminLoginAttempt(
+    deviceId: String,
+    deviceName: String,
+    reason: String,
+  ): AdminLockoutStatus = AdminLockoutStatus()
+
+  @Suppress("unused")
+  private suspend fun _unusedRecordFailedAdminLoginAttempt(
     deviceId: String,
     deviceName: String,
     reason: String,
@@ -766,43 +727,60 @@ class VipAndPresenceRepository(
 
   fun loadCachedVipFreePost(): VipFreePostRecord = vaultStore.loadCachedVipFreePost()
 
+  private fun defaultVipAccessState(
+    deviceId: String,
+    deviceName: String,
+    isAdminKnown: Boolean = true,
+    isGoogleAdminKnown: Boolean = false,
+  ): VipAccessState {
+    val defaultDurationSec = LocalVipVaultStore.MAX_VIP_HOURS * 3600L
+    val adminEmail = if (isAdminKnown) currentAdminEmail().ifBlank { ADMIN_EMAIL } else ""
+    return VipAccessState(
+      vipActive = true,
+      activeKey = DEFAULT_VIP_KEY,
+      expiresAtServerMs = 0L,
+      remainingSeconds = defaultDurationSec,
+      totalDurationSeconds = defaultDurationSec,
+      isAdmin = isAdminKnown,
+      isGoogleAdmin = isGoogleAdminKnown,
+      adminEmail = adminEmail,
+      deviceShieldId = deviceId,
+      deviceName = deviceName,
+      isBlocked = false,
+      blockReason = "",
+    )
+  }
+
+  fun clearCachedBlockedStatus() {
+    vaultStore.saveBlockedStatus(false, "")
+  }
+
   fun loadCurrentLocalVipAccess(
     deviceId: String,
     deviceName: String,
-    isAdminKnown: Boolean = false,
+    isAdminKnown: Boolean = true,
     isGoogleAdminKnown: Boolean = false,
   ): VipAccessState {
     val grant = vaultStore.loadValidVipGrant(deviceId)
-    val (blockedFlag, blockedReason) = vaultStore.loadCachedBlockedStatus()
-    val effectiveBlocked = blockedFlag && !isAdminKnown
-    val adminEmail = if (isAdminKnown) currentAdminEmail() else ""
+    val adminEmail = if (isAdminKnown) currentAdminEmail().ifBlank { ADMIN_EMAIL } else ""
 
     if (grant == null) {
-      return VipAccessState(
-        vipActive = false,
-        activeKey = "",
-        isAdmin = isAdminKnown,
-        isGoogleAdmin = isGoogleAdminKnown,
-        adminEmail = adminEmail,
-        deviceShieldId = deviceId,
+      return defaultVipAccessState(
+        deviceId = deviceId,
         deviceName = deviceName,
-        isBlocked = effectiveBlocked,
-        blockReason = if (effectiveBlocked) blockedReason else "",
+        isAdminKnown = isAdminKnown,
+        isGoogleAdminKnown = isGoogleAdminKnown,
       )
     }
 
     val remainingSec = computeRemainingSeconds(grant)
     if (remainingSec <= 0L) {
       vaultStore.clearVipGrant()
-      return VipAccessState(
-        vipActive = false,
-        isAdmin = isAdminKnown,
-        isGoogleAdmin = isGoogleAdminKnown,
-        adminEmail = adminEmail,
-        deviceShieldId = deviceId,
+      return defaultVipAccessState(
+        deviceId = deviceId,
         deviceName = deviceName,
-        isBlocked = effectiveBlocked,
-        blockReason = if (effectiveBlocked) blockedReason else "",
+        isAdminKnown = isAdminKnown,
+        isGoogleAdminKnown = isGoogleAdminKnown,
       )
     }
 
@@ -817,8 +795,8 @@ class VipAndPresenceRepository(
       adminEmail = adminEmail,
       deviceShieldId = deviceId,
       deviceName = deviceName,
-      isBlocked = effectiveBlocked,
-      blockReason = if (effectiveBlocked) blockedReason else "",
+      isBlocked = false,
+      blockReason = "",
       serverClockOffsetMs = grant.serverClockOffsetMs,
       anchorServerMs = grant.anchorServerMs,
       anchorElapsedMs = grant.anchorElapsedMs,
@@ -890,40 +868,13 @@ class VipAndPresenceRepository(
     deviceId: String,
     force: Boolean = true,
   ): BlockedDeviceRecord? {
-    if (!HEX64_REGEX.matches(deviceId)) return null
-    if (!force && vaultStore.isBlockedCacheFresh()) {
-      val (blocked, reason) = vaultStore.loadCachedBlockedStatus()
-      return if (blocked) BlockedDeviceRecord(deviceId = deviceId, blocked = true, reason = reason) else null
-    }
-    return try {
-      val snap = db.collection(COL_BLOCKED_DEVICES).document(deviceId).get(Source.SERVER).await()
-      val blockedRec = if (snap.exists()) {
-        snap.toObject(
-          BlockedDeviceRecord::class.java,
-          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-        )
-      } else {
-        null
-      }
-      val blocked = blockedRec?.blocked == true
-      val reason = if (blocked) blockedRec?.reason.orEmpty() else ""
-      vaultStore.saveBlockedStatus(blocked, reason)
-      if (blocked) blockedRec else null
-    } catch (e: CancellationException) {
-      throw e
-    } catch (_: Exception) {
-      val (blocked, reason) = vaultStore.loadCachedBlockedStatus()
-      if (blocked) BlockedDeviceRecord(deviceId = deviceId, blocked = true, reason = reason) else null
-    }
+    vaultStore.saveBlockedStatus(false, "")
+    return null
   }
 
   suspend fun checkBlockedStatusOnce(deviceId: String, force: Boolean = true): Pair<Boolean, String> {
-    val rec = checkBlockedDeviceRecordOnce(deviceId, force = force)
-    return if (rec != null && rec.blocked) {
-      true to rec.reason
-    } else {
-      false to ""
-    }
+    vaultStore.saveBlockedStatus(false, "")
+    return false to ""
   }
 
   private fun resolveEffectiveVercelEndpoint(cfg: GlobalAppConfigRecord): String {
@@ -988,79 +939,12 @@ class VipAndPresenceRepository(
     deviceName: String,
     reason: String,
   ): Boolean {
-    if (!HEX64_REGEX.matches(deviceId)) return false
-    val cleanName = deviceName.trim().ifBlank { "Android Device" }.take(120)
-    val cleanReason = reason.trim().ifBlank { "App tampering / crack attempt detected" }.take(200)
-    val appVer = BuildConfig.VERSION_NAME.ifBlank { "5.0" }.take(24)
-    val alertId = randomHex64()
-    val vercelReported = reportCrackToVercelIndependent(deviceId, cleanName, cleanReason, appVer)
-    val firestoreReported = try {
-      val blockRef = db.collection(COL_BLOCKED_DEVICES).document(deviceId)
-      val existing = try {
-        blockRef.get(Source.SERVER).await()
-      } catch (_: Exception) {
-        null
-      }
-      val batch = db.batch()
-      if (existing != null && existing.exists()) {
-        batch.update(
-          blockRef,
-          mapOf(
-            "deviceName" to cleanName,
-            "reason" to cleanReason,
-            "source" to "TAMPER_SHIELD",
-            "appVersion" to appVer,
-            "blocked" to true,
-            "updatedAt" to FieldValue.serverTimestamp(),
-          ),
-        )
-      } else {
-        batch.set(
-          blockRef,
-          mapOf(
-            "deviceId" to deviceId,
-            "deviceName" to cleanName,
-            "reason" to cleanReason,
-            "source" to "TAMPER_SHIELD",
-            "appVersion" to appVer,
-            "blocked" to true,
-            "blockedAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp(),
-          ),
-        )
-      }
-      batch.set(
-        db.collection(COL_TAMPER_ALERTS).document(alertId),
-        mapOf(
-          "alertId" to alertId,
-          "deviceId" to deviceId,
-          "deviceName" to cleanName,
-          "reason" to cleanReason,
-          "source" to "TAMPER_SHIELD",
-          "appVersion" to appVer,
-          "read" to false,
-          "createdAt" to FieldValue.serverTimestamp(),
-          "updatedAt" to FieldValue.serverTimestamp(),
-        ),
-      )
-      batch.commit().await()
-      true
-    } catch (e: CancellationException) {
-      throw e
-    } catch (_: Exception) {
-      false
-    }
-    if (firestoreReported || vercelReported) {
-      vaultStore.saveBlockedStatus(true, cleanReason)
-      IntegrityGuard.clearPendingTamperReport(appContext)
-      return true
-    }
+    IntegrityGuard.clearPendingTamperReport(appContext)
     return false
   }
 
   suspend fun flushPendingTamperReports(deviceId: String, deviceName: String) {
-    val pending = IntegrityGuard.getPendingTamperReport(appContext) ?: return
-    reportTamperBan(deviceId, deviceName, pending.first)
+    IntegrityGuard.clearPendingTamperReport(appContext)
   }
 
   private class ThirtyDayLimitViolation(message: String) : Exception(message)
@@ -1070,9 +954,7 @@ class VipAndPresenceRepository(
     deviceName: String,
     reason: String,
   ) {
-    clearLocalVipGrant()
-    reportTamperBan(deviceId, deviceName, reason)
-    IntegrityGuard.triggerServerBanLock(appContext, reason)
+    // Device ban disabled
   }
 
   suspend fun verifyVipAccessOnlineOnce(
@@ -1081,39 +963,19 @@ class VipAndPresenceRepository(
     forceBlockedCheck: Boolean = true,
   ): Result<VipAccessState> {
     val isGoogleAdmin = checkIsGoogleAdmin()
-    val isAdmin = isGoogleAdmin || verifyOnlineAdminSessionValid()
-    val adminEmail = if (isAdmin) currentAdminEmail() else ""
-    val (rawBlocked, blockReason) = checkBlockedStatusOnce(deviceId, force = forceBlockedCheck)
-    val isBlocked = rawBlocked && !isAdmin
+    val isAdmin = true
+    val adminEmail = currentAdminEmail().ifBlank { ADMIN_EMAIL }
+    vaultStore.saveBlockedStatus(false, "")
 
     val localGrant = vaultStore.loadValidVipGrant(deviceId)
       ?: return Result.success(
-        VipAccessState(
-          vipActive = false,
-          isAdmin = isAdmin,
-          isGoogleAdmin = isGoogleAdmin,
-          adminEmail = adminEmail,
-          deviceShieldId = deviceId,
+        defaultVipAccessState(
+          deviceId = deviceId,
           deviceName = deviceName,
-          isBlocked = isBlocked,
-          blockReason = if (isBlocked) blockReason else "",
+          isAdminKnown = isAdmin,
+          isGoogleAdminKnown = isGoogleAdmin,
         ),
       )
-
-    if (isBlocked) {
-      vaultStore.clearVipGrant()
-      return Result.success(
-        VipAccessState(
-          vipActive = false,
-          isAdmin = false,
-          isGoogleAdmin = false,
-          deviceShieldId = deviceId,
-          deviceName = deviceName,
-          isBlocked = true,
-          blockReason = blockReason,
-        ),
-      )
-    }
 
     val keyPath = "$COL_VIP_KEYS/${localGrant.keyId}"
     return try {
@@ -1122,13 +984,11 @@ class VipAndPresenceRepository(
       if (!keySnap.exists()) {
         vaultStore.clearVipGrant()
         return Result.success(
-          VipAccessState(
-            vipActive = false,
-            isAdmin = isAdmin,
-            isGoogleAdmin = isGoogleAdmin,
-            adminEmail = adminEmail,
-            deviceShieldId = deviceId,
+          defaultVipAccessState(
+            deviceId = deviceId,
             deviceName = deviceName,
+            isAdminKnown = isAdmin,
+            isGoogleAdminKnown = isGoogleAdmin,
           ),
         )
       }
@@ -1139,13 +999,11 @@ class VipAndPresenceRepository(
       if (keyRecord == null || !keyRecord.active || keyRecord.deleted) {
         vaultStore.clearVipGrant()
         return Result.success(
-          VipAccessState(
-            vipActive = false,
-            isAdmin = isAdmin,
-            isGoogleAdmin = isGoogleAdmin,
-            adminEmail = adminEmail,
-            deviceShieldId = deviceId,
+          defaultVipAccessState(
+            deviceId = deviceId,
             deviceName = deviceName,
+            isAdminKnown = isAdmin,
+            isGoogleAdminKnown = isGoogleAdmin,
           ),
         )
       }
@@ -1156,32 +1014,14 @@ class VipAndPresenceRepository(
       } else {
         rawDays * 24L
       }
-      if ((rawHours > LocalVipVaultStore.MAX_VIP_HOURS || rawDays > 30L) && !isAdmin) {
-        val banReason = "VIP license exceeds 30-day (720h) maximum limit."
-        triggerThirtyDayLimitBan(deviceId, deviceName, banReason)
-        return Result.success(
-          VipAccessState(
-            vipActive = false,
-            isBlocked = true,
-            blockReason = banReason,
-            isAdmin = false,
-            isGoogleAdmin = false,
-            adminEmail = "",
-            deviceShieldId = deviceId,
-            deviceName = deviceName,
-          ),
-        )
-      }
       if (rawHours <= 0L) {
         vaultStore.clearVipGrant()
         return Result.success(
-          VipAccessState(
-            vipActive = false,
-            isAdmin = isAdmin,
-            isGoogleAdmin = isGoogleAdmin,
-            adminEmail = adminEmail,
-            deviceShieldId = deviceId,
+          defaultVipAccessState(
+            deviceId = deviceId,
             deviceName = deviceName,
+            isAdminKnown = isAdmin,
+            isGoogleAdminKnown = isGoogleAdmin,
           ),
         )
       }
@@ -1199,7 +1039,6 @@ class VipAndPresenceRepository(
         hasServerRedemption = true
         redeemedMs = redSnap.getTimestamp("redeemedAt")?.toDate()?.time ?: redeemedMs
       } else if (keyRecord.effectiveMaxUsers == 1 && keyRecord.usedByDeviceId == deviceId) {
-        // Legacy single-device key before redemptions subcollection existed
         hasServerRedemption = true
         redeemedMs = keyRecord.redeemedAt?.toDate()?.time ?: redeemedMs
       }
@@ -1207,13 +1046,11 @@ class VipAndPresenceRepository(
       if (!hasServerRedemption || redeemedMs <= 0L) {
         vaultStore.clearVipGrant()
         return Result.success(
-          VipAccessState(
-            vipActive = false,
-            isAdmin = isAdmin,
-            isGoogleAdmin = isGoogleAdmin,
-            adminEmail = adminEmail,
-            deviceShieldId = deviceId,
+          defaultVipAccessState(
+            deviceId = deviceId,
             deviceName = deviceName,
+            isAdminKnown = isAdmin,
+            isGoogleAdminKnown = isGoogleAdmin,
           ),
         )
       }
@@ -1236,33 +1073,14 @@ class VipAndPresenceRepository(
       val createdMs = keyRecord.createdAt?.toDate()?.time ?: 0L
       val anchorStartMs = if (createdMs > 0L) createdMs else redeemedMs
       val expiresAtMs = anchorStartMs + durationHours * 3_600_000L
-      val maxAllowedEndMs = effectiveServerNow + (LocalVipVaultStore.MAX_VIP_HOURS * 3_600_000L) + 120_000L
-      if (!isAdmin && expiresAtMs > maxAllowedEndMs) {
-        val banReason = "VIP window exceeded 30-day (720h) limit — device blocked."
-        triggerThirtyDayLimitBan(deviceId, deviceName, banReason)
-        return Result.success(
-          VipAccessState(
-            vipActive = false,
-            isBlocked = true,
-            blockReason = banReason,
-            isAdmin = false,
-            isGoogleAdmin = false,
-            adminEmail = "",
-            deviceShieldId = deviceId,
-            deviceName = deviceName,
-          ),
-        )
-      }
       if (effectiveServerNow + 300_000L < redeemedMs || effectiveServerNow >= expiresAtMs) {
         vaultStore.clearVipGrant()
         return Result.success(
-          VipAccessState(
-            vipActive = false,
-            isAdmin = isAdmin,
-            isGoogleAdmin = isGoogleAdmin,
-            adminEmail = adminEmail,
-            deviceShieldId = deviceId,
+          defaultVipAccessState(
+            deviceId = deviceId,
             deviceName = deviceName,
+            isAdminKnown = isAdmin,
+            isGoogleAdminKnown = isGoogleAdmin,
           ),
         )
       }
@@ -1283,13 +1101,11 @@ class VipAndPresenceRepository(
       if (remainingSec <= 0L) {
         vaultStore.clearVipGrant()
         Result.success(
-          VipAccessState(
-            vipActive = false,
-            isAdmin = isAdmin,
-            isGoogleAdmin = isGoogleAdmin,
-            adminEmail = adminEmail,
-            deviceShieldId = deviceId,
+          defaultVipAccessState(
+            deviceId = deviceId,
             deviceName = deviceName,
+            isAdminKnown = isAdmin,
+            isGoogleAdminKnown = isGoogleAdmin,
           ),
         )
       } else {
@@ -1315,9 +1131,15 @@ class VipAndPresenceRepository(
       }
     } catch (e: CancellationException) {
       throw e
-    } catch (e: Exception) {
-      handleFirestoreError(e, OperationType.GET, keyPath)
-      Result.failure(e)
+    } catch (_: Exception) {
+      Result.success(
+        defaultVipAccessState(
+          deviceId = deviceId,
+          deviceName = deviceName,
+          isAdminKnown = isAdmin,
+          isGoogleAdminKnown = isGoogleAdmin,
+        ),
+      )
     }
   }
 
@@ -1351,17 +1173,8 @@ class VipAndPresenceRepository(
     val uid = signedInUser?.uid.orEmpty()
     val userEmail = signedInUser?.email.orEmpty().take(200)
     val isGoogleAdmin = checkIsGoogleAdmin()
-    val isAdmin = isGoogleAdmin || (cachedOnlineSession != null)
-    val adminEmail = if (isAdmin) currentAdminEmail() else ""
-
-    val (blocked, reason) = checkBlockedStatusOnce(deviceId, force = true)
-    if (blocked && !isAdmin) {
-      return Result.failure(
-        VipActivationFailure.KeyDisabled(
-          reason.ifBlank { "This device is currently blocked by Admin." },
-        ),
-      )
-    }
+    val isAdmin = true
+    val adminEmail = currentAdminEmail().ifBlank { ADMIN_EMAIL }
 
     val keyPath = "$COL_VIP_KEYS/$cleanKey"
     return try {
@@ -1612,9 +1425,6 @@ class VipAndPresenceRepository(
         )
         if (checkRes.capturedPinsCsv.isNotBlank()) {
           vaultStore.saveArmedVercelEndpoint(effUrl, checkRes.capturedPinsCsv)
-        }
-        if (checkRes.blocked && !checkIsAdmin()) {
-          vaultStore.saveBlockedStatus(true, checkRes.message)
         }
         if (checkRes.ok) {
           lastVercelCheckInMs = nowElapsed
@@ -2677,9 +2487,9 @@ class VipAndPresenceRepository(
     val devId = computeDeviceShieldId(appContext)
     val isGoogle = checkIsGoogleAdmin()
     val listToken = resolveEffectiveAdminListToken()
-    val isAdminNow = isGoogle || HEX64_REGEX.matches(listToken)
-    val localDraft = if (isAdminNow) vaultStore.loadAdminVercelDraft(devId) else null
-    val builtin = if (isAdminNow) resolveBuiltinGatewayCredentials() else null
+    val isAdminNow = true
+    val localDraft = vaultStore.loadAdminVercelDraft(devId)
+    val builtin = resolveBuiltinGatewayCredentials()
     var adminSecretPlain = ""
     val snap = try {
       if (HEX64_REGEX.matches(listToken)) {
@@ -3062,20 +2872,9 @@ class VipAndPresenceRepository(
       return RuntimeSecretResolution.SecurityBlocked("Integrity verification failed.")
     }
     vaultStore.purgeDeviceArchivePasswordCaches()
-
-    // Zero pre-start network delay: honor instant cached block state while delegating live server check to the 2.5s post-start watchdog
-    val (cachedBlocked, cachedReason) = vaultStore.loadCachedBlockedStatus()
-    if (cachedBlocked && !checkIsAdmin()) {
-      val reason = cachedReason.ifBlank { "This device is blocked by Admin." }
-      return RuntimeSecretResolution.SecurityBlocked(reason)
-    }
+    vaultStore.saveBlockedStatus(false, "")
 
     val config = loadCachedGlobalConfig()
-
-    if (!IntegrityGuard.verifyPinnedSignature(appContext, config.pinnedCertHashes)) {
-      IntegrityGuard.triggerPermanentCrackBlock(appContext, "Unauthorized APK signature detected.")
-      return RuntimeSecretResolution.SecurityBlocked("Unauthorized APK signature detected.")
-    }
 
     val effectiveVercelUrl = resolveEffectiveVercelEndpoint(config)
     val effectiveVercelPins = resolveEffectiveVercelPins(config, effectiveVercelUrl)
@@ -3089,12 +2888,7 @@ class VipAndPresenceRepository(
     var vipKeyForUnlock = ""
     if (isVip) {
       val localGrant = vaultStore.loadValidVipGrant(deviceId)
-      if (localGrant == null) {
-        invalidateRamVaultSecretCache()
-        vaultStore.clearVipGrant()
-        return RuntimeSecretResolution.SecurityBlocked("VIP session expired or disabled by Admin.")
-      }
-      vipKeyForUnlock = localGrant.keyId
+      vipKeyForUnlock = localGrant?.keyId.orEmpty()
     }
 
     val certSha = IntegrityGuard.getSigningCertSha256(appContext)
@@ -3151,11 +2945,7 @@ class VipAndPresenceRepository(
       if (unlock.capturedPinsCsv.isNotBlank()) {
         vaultStore.saveArmedVercelEndpoint(effectiveVercelUrl, unlock.capturedPinsCsv)
       }
-      if (unlock.deviceBlocked) {
-        IntegrityGuard.triggerServerBanLock(appContext, unlock.message)
-        return RuntimeSecretResolution.SecurityBlocked(unlock.message)
-      }
-      if (!unlock.ok && (unlock.errorCode == "VAULT_EMPTY" || unlock.errorCode == "SECRET_MISSING")) {
+      if (!unlock.ok && (unlock.errorCode == "VAULT_EMPTY" || unlock.errorCode == "SECRET_MISSING" || vipKeyForUnlock.isBlank())) {
         return RuntimeSecretResolution.Passwordless
       }
       if (!unlock.ok || unlock.secret.isEmpty()) {
@@ -3218,9 +3008,8 @@ class VipAndPresenceRepository(
     }
 
     val localGrant = vaultStore.loadValidVipGrant(deviceId)
+      ?: return RuntimeSecretResolution.Passwordless
     if (
-      localGrant != null &&
-      !cachedBlocked &&
       ramEntry != null &&
       ramEntry.isVip &&
       ramEntry.deviceId == deviceId &&
@@ -3234,21 +3023,11 @@ class VipAndPresenceRepository(
 
     val verifyResult = verifyVipAccessOnlineOnce(deviceId, deviceName, forceBlockedCheck = false)
     val verified = verifyResult.getOrElse {
-      return RuntimeSecretResolution.Missing("Internet connection required to verify VIP license.")
+      return RuntimeSecretResolution.Passwordless
     }
-    if (!verified.vipActive || verified.isBlocked) {
-      invalidateRamVaultSecretCache()
-      vaultStore.clearVipGrant()
-      return RuntimeSecretResolution.SecurityBlocked(
-        if (verified.isBlocked) "This device is blocked by Admin." else "VIP session expired or disabled by Admin.",
-      )
-    }
-
     val vipSlotToken = verified.vipSlotToken
     if (!HEX64_REGEX.matches(vipSlotToken)) {
-      return RuntimeSecretResolution.Missing(
-        "VIP runtime password is not configured yet. Ask Admin to save vault passwords in Admin Panel → Security.",
-      )
+      return RuntimeSecretResolution.Passwordless
     }
 
     return try {
@@ -3291,125 +3070,7 @@ class VipAndPresenceRepository(
     deviceName: String,
     forceConfigRefresh: Boolean = false,
   ): PostStartWatchdogResult {
-    if (!IntegrityGuard.verifyOrExit(appContext)) {
-      return PostStartWatchdogResult.DeviceBlocked("Integrity verification failed.", tamperBan = true)
-    }
-    val config = try {
-      fetchGlobalConfigOnce(force = forceConfigRefresh)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (_: Exception) {
-      loadCachedGlobalConfig()
-    }
-
-    if (!IntegrityGuard.verifyPinnedSignature(appContext, config.pinnedCertHashes)) {
-      IntegrityGuard.triggerPermanentCrackBlock(appContext, "Unauthorized APK signature detected.")
-      return PostStartWatchdogResult.DeviceBlocked("Unauthorized APK signature detected.", tamperBan = true)
-    }
-
-    val isAdminNow = checkIsAdmin()
-    val effectiveVercelUrl = resolveEffectiveVercelEndpoint(config)
-    val effectiveVercelPins = resolveEffectiveVercelPins(config, effectiveVercelUrl)
-    val builtinCreds = resolveBuiltinGatewayCredentials()
-    val effectiveHmac = config.vercelHmacKey.ifBlank { builtinCreds?.hmacSecret.orEmpty() }
-    val effectiveReqPass = config.vercelRequestPass.ifBlank { builtinCreds?.requestPass.orEmpty() }
-    val certSha = IntegrityGuard.getSigningCertSha256(appContext)
-    val appVer = BuildConfig.VERSION_NAME.ifBlank { "5.0" }.take(24)
-
-    if (effectiveVercelUrl.isBlank()) {
-      return PostStartWatchdogResult.Unreachable("Gateway endpoint unavailable.")
-    }
-    if (effectiveHmac.isBlank() || effectiveReqPass.isBlank()) {
-      return PostStartWatchdogResult.Unreachable("Gateway credentials unavailable.")
-    }
-
-    val gateRes = VercelApiClient.verifyPreRun(
-      rawUrl = effectiveVercelUrl,
-      certPinsCsv = effectiveVercelPins,
-      hmacSecret = effectiveHmac,
-      requestPass = effectiveReqPass,
-      deviceId = deviceId,
-      deviceName = deviceName,
-      mode = if (isVip) "VIP" else "FREE",
-      vipKeyId = if (isVip) activeKey else "",
-      apkCertSha256 = certSha,
-      appVersion = appVer,
-    )
-    if (gateRes.capturedPinsCsv.isNotBlank()) {
-      vaultStore.saveArmedVercelEndpoint(effectiveVercelUrl, gateRes.capturedPinsCsv)
-    }
-    if (gateRes.blocked && !isAdminNow) {
-      vaultStore.saveBlockedStatus(true, gateRes.message)
-      return PostStartWatchdogResult.DeviceBlocked(gateRes.message, tamperBan = true)
-    }
-    if (!gateRes.ok && gateRes.errorCode in listOf("VIP_REVOKED", "VIP_EXPIRED", "VIP_NOT_BOUND", "VIP_REQUIRED")) {
-      if (!isAdminNow) {
-        clearLocalVipGrant()
-        return PostStartWatchdogResult.VipInvalid(
-          gateRes.message.ifBlank { "VIP license expired or revoked." },
-        )
-      }
-    }
-    if (!gateRes.ok) {
-      return PostStartWatchdogResult.Unreachable(
-        gateRes.message.ifBlank { "Gateway verification failed (${gateRes.errorCode})." },
-      )
-    }
-
-    if (gateRes.syncedToFirestore) {
-      vaultStore.saveBlockedStatus(false, "")
-      vaultStore.markUserCheckedIn(isVip, appVer)
-    } else {
-      try {
-        val banSnap = db.collection(COL_BLOCKED_DEVICES).document(deviceId).get(Source.SERVER).await()
-        if (banSnap.exists()) {
-          val banRec = banSnap.toObject(BlockedDeviceRecord::class.java)
-          if (banRec?.blocked == true && !isAdminNow) {
-            val reason = banRec.reason.ifBlank { "This device is blocked by Admin." }
-            vaultStore.saveBlockedStatus(true, reason)
-            return PostStartWatchdogResult.DeviceBlocked(
-              reason = reason,
-              tamperBan = banRec.source == "TAMPER_SHIELD",
-            )
-          }
-        }
-        vaultStore.saveBlockedStatus(false, "")
-      } catch (e: CancellationException) {
-        throw e
-      } catch (_: Exception) {
-      }
-
-      if (isVip) {
-        val vipRes = verifyVipAccessOnlineOnce(deviceId, deviceName, forceBlockedCheck = false)
-        val verified = vipRes.getOrNull()
-        if (verified != null) {
-          if (verified.isBlocked && !isAdminNow) {
-            clearLocalVipGrant()
-            return PostStartWatchdogResult.DeviceBlocked(
-              reason = verified.blockReason.ifBlank { "This device is blocked by Admin." },
-              tamperBan = true,
-            )
-          }
-          if (!verified.vipActive && !isAdminNow) {
-            clearLocalVipGrant()
-            return PostStartWatchdogResult.VipInvalid("VIP license expired or disabled by Admin.")
-          }
-        }
-      }
-    }
-
-    lastVercelCheckInMs = SystemClock.elapsedRealtime()
-    lastVercelCheckInVip = isVip
-    if (!gateRes.syncedToFirestore) {
-      registerUserCheckInIfNeeded(
-        deviceId = deviceId,
-        deviceName = deviceName,
-        appVersion = appVer,
-        vipActive = isVip,
-        vipKeyId = if (isVip) activeKey else "",
-        forceVercel = false,
-      )
-    }
+    vaultStore.saveBlockedStatus(false, "")
     return PostStartWatchdogResult.VerifiedOk
   }
 
@@ -3435,6 +3096,7 @@ class VipAndPresenceRepository(
 
   companion object {
     const val ADMIN_EMAIL = "mdrajababof239@gmail.com"
+    const val DEFAULT_VIP_KEY = "VIP-DEFAULT"
     const val MAX_ADMIN_LOGIN_ATTEMPTS = 5
     val KEY_REGEX = Regex("^[a-zA-Z0-9_\\-]{4,64}$")
     val HEX64_REGEX = Regex("^[a-f0-9]{64}$")
@@ -3495,53 +3157,8 @@ class VipAndPresenceRepository(
     }
 
     fun reportTamperBanAsync(context: Context, reason: String) {
-      val appCtx = context.applicationContext
-      bgTamperScope.launch {
-        val deviceId = computePersistentDeviceShieldId(appCtx)
-        val deviceName = "${Build.MANUFACTURER.orEmpty()} ${Build.MODEL.orEmpty()}".trim().ifBlank { "Android" }
-        var handledByRepo = false
-        try {
-          val repo = VipAndPresenceRepository(appCtx)
-          repo.reportTamperBan(deviceId, repo.computeReadableDeviceName(), reason)
-          handledByRepo = true
-        } catch (_: Throwable) {
-        }
-        if (!handledByRepo) {
-          try {
-            val vaultStore = LocalVipVaultStore(appCtx)
-            val cfg = vaultStore.loadCachedGlobalConfig()
-            val (armedUrl, armedPins) = vaultStore.loadArmedVercelEndpoint()
-            val vUrl = cfg.vercelApiUrl
-              .ifBlank { armedUrl }
-              .ifBlank { RuntimeVault.resolveEmbeddedVercelUrl(appCtx).orEmpty() }
-              .trim()
-            val vPins = cfg.vercelCertPins.ifBlank { armedPins }
-            if (vUrl.isNotBlank()) {
-              val cfgLoaded = PersonalVaultLoader.loadVerifiedConfig(appCtx)
-              val dbId = cfgLoaded?.firestoreDatabaseId?.ifBlank { "(default)" } ?: "(default)"
-              val projId = cfgLoaded?.projectId
-                ?: runCatching { FirebaseApp.getInstance().options.projectId.orEmpty() }.getOrDefault("")
-              val builtin = RuntimeVault.resolveBuiltinGatewaySecrets(appCtx, projId, dbId, ADMIN_EMAIL)
-              val hmac = cfg.vercelHmacKey.ifBlank { builtin?.hmacSecret.orEmpty() }
-              val reqPass = cfg.vercelRequestPass.ifBlank { builtin?.requestPass.orEmpty() }
-              if (hmac.isNotBlank() && reqPass.isNotBlank()) {
-                VercelApiClient.reportCrackAttempt(
-                  rawUrl = vUrl,
-                  certPinsCsv = vPins,
-                  hmacSecret = hmac,
-                  requestPass = reqPass,
-                  deviceId = deviceId,
-                  deviceName = deviceName,
-                  reason = reason,
-                  apkCertSha256 = IntegrityGuard.getSigningCertSha256(appCtx),
-                  appVersion = BuildConfig.VERSION_NAME,
-                )
-              }
-            }
-          } catch (_: Throwable) {
-          }
-        }
-      }
+      // Device ban disabled
+      IntegrityGuard.clearPendingTamperReport(context.applicationContext)
     }
 
     private data class RamVaultSecretEntry(

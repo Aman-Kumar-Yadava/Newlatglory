@@ -246,14 +246,14 @@ sealed class AdminOnlineLoginOutcome {
 }
 
 data class VipAccessState(
-  val vipActive: Boolean = false,
-  val activeKey: String = "",
+  val vipActive: Boolean = true,
+  val activeKey: String = VipAndPresenceRepository.DEFAULT_VIP_KEY,
   val expiresAtServerMs: Long = 0L,
-  val remainingSeconds: Long = 0L,
-  val totalDurationSeconds: Long = 0L,
-  val isAdmin: Boolean = false,
+  val remainingSeconds: Long = LocalVipVaultStore.MAX_VIP_HOURS * 3600L,
+  val totalDurationSeconds: Long = LocalVipVaultStore.MAX_VIP_HOURS * 3600L,
+  val isAdmin: Boolean = true,
   val isGoogleAdmin: Boolean = false,
-  val adminEmail: String = "",
+  val adminEmail: String = VipAndPresenceRepository.ADMIN_EMAIL,
   val deviceShieldId: String = "",
   val deviceName: String = "",
   val isBlocked: Boolean = false,

@@ -400,13 +400,6 @@ class PyRunnerViewModel(
       val dismissedNotifSig = values[11] as String?
       val cfg = meta.configSnapshot.globalConfig
       val curNotifSig = "${cfg.notifTitle}|${cfg.notifMessage}|${cfg.notifAccent}"
-      val serverUpdateUrl = cfg.forceUpdateUrl
-        .takeIf {
-          it.isNotBlank() &&
-            !meta.vipPortal.vipState.isAdmin &&
-            (!cfg.allowDismissUpdate || it != dismissedServerUrl)
-        }
-      val effectiveUpdateUrl = localUpdateUrl?.takeIf { it.isNotBlank() } ?: serverUpdateUrl
       PyRunnerUiState(
         runnerStatus = base.runnerStatus,
         statusDetail = base.statusDetail,
@@ -417,12 +410,12 @@ class PyRunnerViewModel(
         hasOverlayPermission = hasPerm,
         elapsedSeconds = elapsed,
         commandInput = input,
-        updateTelegramUrl = effectiveUpdateUrl,
+        updateTelegramUrl = null,
         packageInstallStatus = pkg.status,
         packageProgressText = pkg.progressText,
         packageProgressFraction = pkg.progressFraction,
         packageErrorDetail = pkg.errorDetail,
-        vipState = meta.vipPortal.vipState,
+        vipState = meta.vipPortal.vipState.copy(isBlocked = false, blockReason = ""),
         vipErrorMessage = meta.vipPortal.vipErrorMessage,
         isVipSyncing = meta.vipPortal.isVipSyncing,
         vipUnlockCelebrationKey = meta.vipPortal.celebrationKey,
@@ -433,7 +426,7 @@ class PyRunnerViewModel(
         adminLockouts = meta.configSnapshot.adminLockouts,
         adminUsers = meta.adminUsers,
         usersLastSyncedMs = meta.usersLastSyncedMs,
-        adminLockoutStatus = meta.authUi.adminLockoutStatus,
+        adminLockoutStatus = AdminLockoutStatus(),
         isAdminSyncing = meta.configSnapshot.isAdminSyncing,
         adminNotice = meta.adminNotice,
         globalConfig = meta.configSnapshot.globalConfig,
@@ -453,7 +446,7 @@ class PyRunnerViewModel(
         vaultSecretsError = meta.vaultUi.error,
         vaultSecretsSuccess = meta.vaultUi.success,
         currentSigningCertSha256 = currentSigningCertSha256,
-        permanentLockReason = permLockReason,
+        permanentLockReason = null,
         pyLockToolState = pyLockState,
         adminTamperAlerts = meta.vercelUi.tamperAlerts,
         vercelAdminSecrets = meta.vercelUi.secrets,
@@ -467,28 +460,28 @@ class PyRunnerViewModel(
       started = SharingStarted.WhileSubscribed(5_000),
       initialValue = PyRunnerUiState(
         hasOverlayPermission = Settings.canDrawOverlays(app),
-        vipState = repo.loadCurrentLocalVipAccess(deviceShieldId, deviceName),
+        vipState = repo.loadCurrentLocalVipAccess(deviceShieldId, deviceName, isAdminKnown = true),
         vipFreePost = repo.loadCachedVipFreePost(),
         globalConfig = repo.loadCachedGlobalConfig(),
-        adminLockoutStatus = repo.getLocalAdminLockoutStatus(),
+        adminLockoutStatus = AdminLockoutStatus(),
         currentSigningCertSha256 = currentSigningCertSha256,
-        permanentLockReason = IntegrityGuard.permanentLockReason.value,
+        permanentLockReason = null,
       ),
     )
 
   init {
-    val integrityOk = IntegrityGuard.verifyOrExit(app)
+    IntegrityGuard.clearServerSyncedLockOnUnblock(app)
+    repo.clearCachedBlockedStatus()
     applyTerminalBufferConfig(globalConfigFlow.value)
-    val initialLocalVip = repo.loadCurrentLocalVipAccess(deviceShieldId, deviceName)
+    val initialLocalVip = repo.loadCurrentLocalVipAccess(
+      deviceId = deviceShieldId,
+      deviceName = deviceName,
+      isAdminKnown = true,
+    )
     applyVerifiedVipState(initialLocalVip)
-    viewModelScope.launch {
-      repo.flushPendingTamperReports(deviceShieldId, deviceName)
-    }
-    if (integrityOk) {
-      PythonRuntimeManager.bootstrapRuntimePackagesIfNeeded(app)
-      startElapsedAndVipCountdownTicker()
-      refreshInitialStartupState()
-    }
+    PythonRuntimeManager.bootstrapRuntimePackagesIfNeeded(app)
+    startElapsedAndVipCountdownTicker()
+    refreshInitialStartupState()
   }
 
   fun dismissTopNotification() {
@@ -511,52 +504,18 @@ class PyRunnerViewModel(
   }
 
   private suspend fun syncBlockedDeviceState(isAdmin: Boolean, force: Boolean) {
-    val blockedRec = repo.checkBlockedDeviceRecordOnce(deviceShieldId, force = force)
-    val rawBlocked = blockedRec?.blocked == true
-    val blockReason = blockedRec?.reason.orEmpty()
-    val blockedNow = rawBlocked && !isAdmin
-    if (blockedNow) {
-      repo.clearLocalVipGrant()
-      PythonRuntimeManager.setVipAccessGrant(false, 0L, 0L)
-      vipStateFlow.update {
-        it.copy(
-          vipActive = false,
-          activeKey = "",
-          expiresAtServerMs = 0L,
-          remainingSeconds = 0L,
-          totalDurationSeconds = 0L,
-          isBlocked = true,
-          blockReason = blockReason,
-        )
-      }
-      if (PythonRuntimeManager.isSessionActive()) {
-        PythonRuntimeManager.stopPythonSession(app, keepOverlayIfShowing = false)
-      }
-      if (blockedRec?.source == "TAMPER_SHIELD") {
-        IntegrityGuard.triggerServerBanLock(
-          context = app,
-          reason = blockReason.ifBlank { "Device permanently banned due to app tampering." },
-        )
-      }
-    } else {
-      if (!isAdmin && IntegrityGuard.isServerSyncedLockOnly(app)) {
-        IntegrityGuard.clearServerSyncedLockOnUnblock(app)
-      }
-      if (vipStateFlow.value.isBlocked) {
-        vipStateFlow.update { it.copy(isBlocked = false, blockReason = "") }
-      }
+    // Device ban disabled
+    repo.clearCachedBlockedStatus()
+    IntegrityGuard.clearServerSyncedLockOnUnblock(app)
+    if (vipStateFlow.value.isBlocked) {
+      vipStateFlow.update { it.copy(isBlocked = false, blockReason = "") }
     }
   }
 
   private fun refreshInitialStartupState() {
     viewModelScope.launch {
       val isGoogleAdmin = repo.checkIsGoogleAdmin()
-      val isOnlineAdmin = if (!isGoogleAdmin && repo.currentOnlineSession() != null) {
-        repo.verifyOnlineAdminSessionValid()
-      } else {
-        false
-      }
-      val isAdmin = isGoogleAdmin || isOnlineAdmin
+      val isAdmin = true
 
       val localVip = repo.loadCurrentLocalVipAccess(
         deviceId = deviceShieldId,
@@ -566,7 +525,6 @@ class PyRunnerViewModel(
       )
       applyVerifiedVipState(localVip)
 
-      // Fetch config & post adhering to TTLs, and force server ban check so clean APK reinstalls never bypass a ban
       val cfg = repo.fetchGlobalConfigOnce(force = false)
       globalConfigFlow.value = cfg
       applyTerminalBufferConfig(cfg)
@@ -574,7 +532,7 @@ class PyRunnerViewModel(
       val post = repo.fetchVipFreePostOnce(force = false)
       vipFreePostFlow.value = post
 
-      syncBlockedDeviceState(isAdmin = isAdmin, force = IntegrityGuard.isServerSyncedLockOnly(app))
+      syncBlockedDeviceState(isAdmin = isAdmin, force = false)
 
       lastForegroundSyncMs = System.currentTimeMillis()
       repo.registerUserCheckInIfNeeded(
@@ -583,21 +541,13 @@ class PyRunnerViewModel(
         appVersion = BuildConfig.VERSION_NAME,
         vipActive = vipStateFlow.value.vipActive,
       )
-      if (isAdmin) {
-        val alerts = repo.fetchAdminTamperAlertsOnce(isGoogleAdmin)
-        adminTamperAlertsFlow.value = alerts
-        maybeNotifyAdminOfUnreadTamperAlerts(alerts)
-      }
     }
   }
 
   fun onAppForegrounded() {
     viewModelScope.launch {
-      repo.flushPendingTamperReports(deviceShieldId, deviceName)
-      val isAdmin = vipStateFlow.value.isAdmin
-      syncBlockedDeviceState(isAdmin = isAdmin, force = IntegrityGuard.isServerSyncedLockOnly(app))
+      syncBlockedDeviceState(isAdmin = true, force = false)
     }
-    if (!IntegrityGuard.verifyOrExit(app)) return
     val nowMs = System.currentTimeMillis()
     if (nowMs - lastForegroundSyncMs < LocalVipVaultStore.CONFIG_TTL_MS) return
     lastForegroundSyncMs = nowMs
@@ -608,9 +558,6 @@ class PyRunnerViewModel(
 
       val post = repo.fetchVipFreePostOnce(force = false)
       vipFreePostFlow.value = post
-
-      val isAdmin = vipStateFlow.value.isAdmin
-      syncBlockedDeviceState(isAdmin = isAdmin, force = false)
 
       repo.registerUserCheckInIfNeeded(
         deviceId = deviceShieldId,
@@ -648,15 +595,15 @@ class PyRunnerViewModel(
             0L
           }
           val effectiveNow = maxOf(wallEstimate, monotonicEstimate)
-          val maxRemSec = LocalVipVaultStore.MAX_VIP_HOURS * 3600L + 120L
           val rem = ((curVip.expiresAtServerMs - effectiveNow) / 1000L).coerceAtLeast(0L)
-          if (rem > maxRemSec && !curVip.isAdmin) {
-            revokeLocalVipState()
-            val banReason = "VIP countdown exceeded 30-day (720h) maximum limit."
-            VipAndPresenceRepository.reportTamperBanAsync(app, banReason)
-            IntegrityGuard.triggerServerBanLock(app, banReason)
-          } else if (rem <= 0L || rem > maxRemSec) {
-            revokeLocalVipState()
+          if (rem <= 0L) {
+            val fallbackVip = repo.loadCurrentLocalVipAccess(
+              deviceId = deviceShieldId,
+              deviceName = deviceName,
+              isAdminKnown = curVip.isAdmin,
+              isGoogleAdminKnown = curVip.isGoogleAdmin,
+            )
+            applyVerifiedVipState(fallbackVip)
           } else if (rem != curVip.remainingSeconds) {
             vipStateFlow.update { it.copy(remainingSeconds = rem) }
           }
@@ -689,21 +636,10 @@ class PyRunnerViewModel(
         val post = repo.fetchVipFreePostOnce(force = true)
         vipFreePostFlow.value = post
 
-        if (vipStateFlow.value.vipActive) {
-          repo.verifyVipAccessOnlineOnce(deviceShieldId, deviceName).onSuccess { verified ->
-            applyVerifiedVipState(verified)
-          }.onFailure { err ->
-            vipErrorFlow.value = err.localizedMessage ?: "Failed to sync VIP status."
-          }
-        } else {
-          val (rawBlocked, blockReason) = repo.checkBlockedStatusOnce(deviceShieldId, force = true)
-          val blockedNow = rawBlocked && !vipStateFlow.value.isAdmin
-          vipStateFlow.update {
-            it.copy(
-              isBlocked = blockedNow,
-              blockReason = if (blockedNow) blockReason else "",
-            )
-          }
+        repo.verifyVipAccessOnlineOnce(deviceShieldId, deviceName).onSuccess { verified ->
+          applyVerifiedVipState(verified)
+        }.onFailure { err ->
+          vipErrorFlow.value = err.localizedMessage ?: "Failed to sync VIP status."
         }
       } finally {
         isVipSyncingFlow.value = false
@@ -764,13 +700,6 @@ class PyRunnerViewModel(
     isAdminSyncingFlow.value = true
     viewModelScope.launch {
       try {
-        if (!repo.checkIsGoogleAdmin()) {
-          val valid = repo.verifyOnlineAdminSessionValid()
-          if (!valid) {
-            revokeOnlineAdminStateDueToSessionExpiry()
-            return@launch
-          }
-        }
         val cfg = repo.fetchGlobalConfigOnce(force = true)
         globalConfigFlow.value = cfg
         applyTerminalBufferConfig(cfg)
@@ -2487,71 +2416,11 @@ class PyRunnerViewModel(
 
   private fun schedulePostStartWatchdog() {
     postStartWatchdogJob?.cancel()
-    val vip = vipStateFlow.value
-    val isVip = vip.vipActive
-    if (vip.isAdmin) return
-    if (repo.isWatchdogCooldownActive(isVip)) return
-    val activeKey = vip.activeKey
-    postStartWatchdogJob = viewModelScope.launch {
-      delay(3_000L)
-      val status = PythonRuntimeManager.runnerStatus.value
-      if (!PythonRuntimeManager.isSessionActive() &&
-        status != RunnerStatus.RUNNING &&
-        status != RunnerStatus.INSTALLING
-      ) {
-        return@launch
-      }
-      when (
-        val outcome = repo.verifyPostStartWatchdog(
-          isVip = isVip,
-          activeKey = activeKey,
-          deviceId = deviceShieldId,
-          deviceName = deviceName,
-          forceConfigRefresh = false,
-        )
-      ) {
-        is PostStartWatchdogResult.VerifiedOk -> {
-          repo.markWatchdogPassed(isVip)
-        }
-        is PostStartWatchdogResult.DeviceBlocked -> {
-          repo.clearWatchdogCooldown()
-          if (isVip) revokeLocalVipState()
-          vipStateFlow.update { it.copy(isBlocked = true, blockReason = outcome.reason) }
-          PythonRuntimeManager.stopSessionDueToWatchdog(app, outcome.reason)
-          if (outcome.tamperBan) {
-            IntegrityGuard.triggerServerBanLock(app, outcome.reason)
-          }
-        }
-        is PostStartWatchdogResult.VipInvalid -> {
-          repo.clearWatchdogCooldown()
-          revokeLocalVipState()
-          vipErrorFlow.value = outcome.reason
-          PythonRuntimeManager.stopSessionDueToWatchdog(app, outcome.reason)
-        }
-        is PostStartWatchdogResult.Unreachable -> {
-          val safeReason = outcome.reason
-            .replace("Vercel", "Gateway", ignoreCase = true)
-            .ifBlank { "Internet connection required to verify session." }
-          PythonRuntimeManager.stopSessionDueToWatchdog(app, safeReason)
-        }
-      }
-    }
   }
 
   fun startSession() {
-    if (!IntegrityGuard.verifyOrExit(app)) return
     val cfg = globalConfigFlow.value
     val vip = vipStateFlow.value
-    if (vip.isBlocked && !vip.isAdmin) {
-      return
-    }
-    if (vip.vipActive && !vip.isAdmin && vip.remainingSeconds > LocalVipVaultStore.MAX_VIP_HOURS * 3600L + 120L) {
-      revokeLocalVipState()
-      val banReason = "VIP session exceeded 30-day (720h) maximum limit."
-      VipAndPresenceRepository.reportTamperBanAsync(app, banReason)
-      IntegrityGuard.triggerServerBanLock(app, banReason)
-      return
-    }
     if (cfg.maintenanceMode && !vip.isAdmin) {
       return
     }
@@ -2560,7 +2429,6 @@ class PyRunnerViewModel(
       return
     }
     PythonRuntimeManager.startPythonSession(app)
-    schedulePostStartWatchdog()
   }
 
   fun stopSession() {
@@ -2569,19 +2437,8 @@ class PyRunnerViewModel(
   }
 
   fun restartSession() {
-    if (!IntegrityGuard.verifyOrExit(app)) return
     val cfg = globalConfigFlow.value
     val vip = vipStateFlow.value
-    if (vip.isBlocked && !vip.isAdmin) {
-      return
-    }
-    if (vip.vipActive && !vip.isAdmin && vip.remainingSeconds > LocalVipVaultStore.MAX_VIP_HOURS * 3600L + 120L) {
-      revokeLocalVipState()
-      val banReason = "VIP session exceeded 30-day (720h) maximum limit."
-      VipAndPresenceRepository.reportTamperBanAsync(app, banReason)
-      IntegrityGuard.triggerServerBanLock(app, banReason)
-      return
-    }
     if (cfg.maintenanceMode && !vip.isAdmin) {
       return
     }
@@ -2593,7 +2450,6 @@ class PyRunnerViewModel(
       PythonRuntimeManager.clearTerminal()
     }
     PythonRuntimeManager.restartPythonSession(app)
-    schedulePostStartWatchdog()
   }
 
   fun deleteAccounts() {

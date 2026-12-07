@@ -202,13 +202,7 @@ fun PyRunnerScreen() {
   val lifecycleOwner = LocalLifecycleOwner.current
   val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
 
-  state.permanentLockReason?.let { lockReason ->
-    PermanentCrackLockScreen(
-      reason = lockReason,
-      deviceShieldId = state.vipState.deviceShieldId,
-    )
-    return
-  }
+  // Device ban lock screen disabled
 
   LaunchedEffect(Unit) {
     val act = context.findActivity()
@@ -410,17 +404,7 @@ fun PyRunnerScreen() {
     }
   }
 
-  state.updateTelegramUrl?.let { updateUrl ->
-    val allowDismiss = state.globalConfig.allowDismissUpdate || state.vipState.isAdmin
-    PremiumUpdateDialog(
-      updateUrl = updateUrl,
-      customTitle = state.globalConfig.forceUpdateTitle,
-      allowDismiss = allowDismiss,
-      neonEdgeBrush = neonEdgeBrush,
-      onOpenLink = { openSafeExternalUrl(updateUrl) },
-      onDismiss = viewModel::dismissUpdatePrompt,
-    )
-  }
+  // New update available overlay disabled
 
   if (showVipDialog) {
     VipAccessDialog(
@@ -917,9 +901,9 @@ fun PyRunnerScreen() {
             .padding(horizontal = 8.dp, vertical = 5.dp),
           verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-          val isDeviceBlocked = state.vipState.isBlocked && !state.vipState.isAdmin
+          val isDeviceBlocked = false
           val isLockedForMaintenance = state.globalConfig.maintenanceMode && !state.vipState.isAdmin
-          val launchBlocked = isDeviceBlocked || isLockedForMaintenance
+          val launchBlocked = isLockedForMaintenance
           val requiresVipGate = state.globalConfig.vipOnlyLaunch && !isVip && !state.vipState.isAdmin
           val isInputLocked = state.globalConfig.terminalInputLocked && !state.vipState.isAdmin
           val allowFloat = state.globalConfig.allowFloatingWindow || state.vipState.isAdmin

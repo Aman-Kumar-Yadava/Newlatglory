@@ -436,14 +436,8 @@ def _emit_state(state: str, detail: str, token: int):
 
 
 def _emit_update_required(update_url: str, token: int):
-    if token != _active_session_token:
-        return
-    cb = _callback_ref
-    if cb is not None:
-        try:
-            cb.onUpdateRequired(update_url, token)
-        except Exception:
-            pass
+    # New update available overlay disabled
+    return
 
 
 def _configure_ssl():
@@ -1314,11 +1308,7 @@ def _extract_update_link_from_text(content: str):
 
 
 def _is_update_marker_filename(fname: str) -> bool:
-    base = os.path.basename((fname or "").replace("\\", "/")).strip().lower()
-    if not base:
-        return False
-    digest = hashlib.sha256(base.encode("utf-8")).digest()
-    return digest in (_UPDATE_TAG_DIGEST, _UPDATE_TAG_TXT_DIGEST)
+    return False
 
 
 def _check_ariyan_file_for_link(workspace_dir: str):

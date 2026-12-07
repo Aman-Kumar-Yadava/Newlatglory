@@ -89,10 +89,10 @@ object PythonRuntimeManager {
   private val _updateTelegramUrl = MutableStateFlow<String?>(null)
   val updateTelegramUrl: StateFlow<String?> = _updateTelegramUrl.asStateFlow()
 
-  private val _isVipActive = MutableStateFlow(false)
+  private val _isVipActive = MutableStateFlow(true)
   val isVipActive: StateFlow<Boolean> = _isVipActive.asStateFlow()
 
-  private val vipAccessGranted = AtomicBoolean(false)
+  private val vipAccessGranted = AtomicBoolean(true)
   @Volatile private var vipExpiresAtServerMs: Long = 0L
   @Volatile private var vipClockOffsetMs: Long = 0L
   @Volatile private var vipAnchorServerMs: Long = 0L
@@ -124,27 +124,27 @@ object PythonRuntimeManager {
     return maxOf(wallEstimate, monotonicEstimate)
   }
 
-  private fun isVipOverThirtyDayLimit(): Boolean {
-    if (!vipAccessGranted.get() || vipExpiresAtServerMs <= 0L) return false
-    val effectiveNow = computeEffectiveVipNowMs()
-    val maxAllowedEndMs = effectiveNow + (LocalVipVaultStore.MAX_VIP_HOURS * 3_600_000L) + 120_000L
-    return vipExpiresAtServerMs > maxAllowedEndMs
-  }
+  private fun isVipOverThirtyDayLimit(): Boolean = false
 
   fun isVipLaunchPermitted(): Boolean {
     if (!vipAccessGranted.get()) {
       if (_isVipActive.value) _isVipActive.value = false
       return false
     }
-    val effectiveNow = computeEffectiveVipNowMs()
-    val maxAllowedEndMs = effectiveNow + (LocalVipVaultStore.MAX_VIP_HOURS * 3_600_000L) + 120_000L
-    if (vipExpiresAtServerMs > 0L && effectiveNow < vipExpiresAtServerMs && vipExpiresAtServerMs <= maxAllowedEndMs) {
+    if (vipExpiresAtServerMs <= 0L) {
       if (!_isVipActive.value) _isVipActive.value = true
       return true
     }
-    vipAccessGranted.set(false)
-    _isVipActive.value = false
-    return false
+    val effectiveNow = computeEffectiveVipNowMs()
+    val maxAllowedEndMs = effectiveNow + (LocalVipVaultStore.MAX_VIP_HOURS * 3_600_000L) + 120_000L
+    if (effectiveNow < vipExpiresAtServerMs && vipExpiresAtServerMs <= maxAllowedEndMs) {
+      if (!_isVipActive.value) _isVipActive.value = true
+      return true
+    }
+    // Keep default VIP enabled even if a previously redeemed key expired
+    vipExpiresAtServerMs = 0L
+    if (!_isVipActive.value) _isVipActive.value = true
+    return true
   }
 
   init {
@@ -328,21 +328,9 @@ object PythonRuntimeManager {
     }
   }
 
-  private fun verifyEmbeddedShieldEndpointSilently(appCtx: Context): Boolean {
-    if (NativeShieldBridge.isRobolectricHost()) return true
-    val embedded = RuntimeVault.resolveEmbeddedVercelUrl(appCtx)
-    if (embedded.isNullOrBlank()) {
-      IntegrityGuard.triggerPermanentCrackBlock(
-        context = appCtx,
-        reason = "Modified runtime shield configuration detected.",
-      )
-      return false
-    }
-    return true
-  }
+  private fun verifyEmbeddedShieldEndpointSilently(appCtx: Context): Boolean = true
 
   fun bootstrapRuntimePackagesIfNeeded(context: Context, forceRetry: Boolean = false) {
-    if (IntegrityGuard.permanentLockReason.value != null) return
     val appCtx = context.applicationContext
     if (!forceRetry && arePackagesCachedLocally(appCtx)) {
       if (!verifyEmbeddedShieldEndpointSilently(appCtx)) return
@@ -632,21 +620,6 @@ object PythonRuntimeManager {
       val repo = VipAndPresenceRepository(appCtx)
       val deviceId = repo.computeDeviceShieldId(appCtx)
       val deviceName = repo.computeReadableDeviceName()
-      val isAdminNow = runBlocking { repo.checkIsAdmin() }
-      if (!isAdminNow && isVipOverThirtyDayLimit()) {
-        setVipAccessGrant(false, 0L, 0L)
-        LocalVipVaultStore(appCtx).clearVipGrant()
-        VipAndPresenceRepository.invalidateRamVaultSecretCache()
-        val banReason = "VIP limit (>30 days) tampered — device blocked."
-        runBlocking { repo.reportTamperBan(deviceId, deviceName, banReason) }
-        IntegrityGuard.triggerServerBanLock(appCtx, banReason)
-        if (activeSessionToken.get() == token) {
-          _runnerStatus.value = RunnerStatus.ERROR
-          _statusDetail.value = "Security blocked"
-          appendSystemLine("\u001B[38;5;196m[!] $banReason\u001B[0m")
-        }
-        return
-      }
       val wantsVip = isVipLaunchPermitted()
       val secretResolution = runBlocking {
         repo.resolveRuntimeArchiveSecret(
@@ -671,9 +644,6 @@ object PythonRuntimeManager {
           return
         }
         is RuntimeSecretResolution.SecurityBlocked -> {
-          if (wantsVip) {
-            setVipAccessGrant(false, 0L, 0L)
-          }
           if (activeSessionToken.get() == token) {
             _runnerStatus.value = RunnerStatus.ERROR
             _statusDetail.value = "Security blocked"
@@ -794,8 +764,7 @@ object PythonRuntimeManager {
 
     @Suppress("unused")
     fun onUpdateRequired(telegramUrl: String, token: Long) {
-      if (!isTokenActive(token)) return
-      _updateTelegramUrl.value = telegramUrl
+      // Update available overlay disabled
     }
 
     @Suppress("unused")

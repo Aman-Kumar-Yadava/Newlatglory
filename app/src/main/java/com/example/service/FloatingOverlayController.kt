@@ -947,17 +947,9 @@ class FloatingOverlayController(private val context: Context) {
         }
       }
       launch {
-        PythonRuntimeManager.updateTelegramUrl.collect { updateUrl ->
-          currentUpdateUrl = updateUrl
-          if (!updateUrl.isNullOrBlank()) {
-            updateLinkText?.text = updateUrl
-            updateBanner?.visibility = View.VISIBLE
-            if (!isExpanded && isShowing) {
-              expandToTerminal()
-            }
-          } else {
-            updateBanner?.visibility = View.GONE
-          }
+        PythonRuntimeManager.updateTelegramUrl.collect { _ ->
+          currentUpdateUrl = null
+          updateBanner?.visibility = View.GONE
         }
       }
       launch {
