@@ -745,23 +745,25 @@ internal object RuntimeVault {
     return try {
       val lut = loadLutAssetBytes(context.applicationContext)
       if (!NativeShieldBridge.isRobolectricHost()) {
-        val nativeEndpoints = NativeShieldBridge.unsealNativeEndpoints(appName, packageName, lut) ?: return null
-        val nativeSealedA = NativeShieldBridge.unsealNativeSlot(appName, packageName, lut, 3) ?: return null
-        val nativeSealedVipA = NativeShieldBridge.unsealNativeSlot(appName, packageName, lut, 5) ?: return null
+        val nativeEndpoints = NativeShieldBridge.unsealNativeEndpoints(appName, packageName, lut)
+        val nativeSealedA = NativeShieldBridge.unsealNativeSlot(appName, packageName, lut, 3)
+        val nativeSealedVipA = NativeShieldBridge.unsealNativeSlot(appName, packageName, lut, 5)
         if (
-          nativeEndpoints.size != 3 ||
-          nativeSealedA.isEmpty() ||
-          nativeSealedVipA.isEmpty() ||
-          !MessageDigest.isEqual(sha256(nativeSealedA), HASH_SEALED_A) ||
-          !MessageDigest.isEqual(sha256(nativeSealedVipA), HASH_SEALED_VIP_A)
+          nativeEndpoints != null &&
+          nativeSealedA != null &&
+          nativeSealedVipA != null &&
+          nativeEndpoints.size == 3 &&
+          nativeSealedA.isNotEmpty() &&
+          nativeSealedVipA.isNotEmpty() &&
+          MessageDigest.isEqual(sha256(nativeSealedA), HASH_SEALED_A) &&
+          MessageDigest.isEqual(sha256(nativeSealedVipA), HASH_SEALED_VIP_A)
         ) {
-          return null
+          return VerifiedRuntimeBundle(
+            endpoints = nativeEndpoints,
+            sealedName = nativeSealedA,
+            sealedVipName = nativeSealedVipA,
+          )
         }
-        return VerifiedRuntimeBundle(
-          endpoints = nativeEndpoints,
-          sealedName = nativeSealedA,
-          sealedVipName = nativeSealedVipA,
-        )
       }
       resolveVerifiedBundleWithLut(appName, packageName, lut)
     } catch (_: Throwable) {

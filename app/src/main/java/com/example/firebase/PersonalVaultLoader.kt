@@ -131,23 +131,30 @@ internal object PersonalVaultLoader {
     }
   }
 
+  private fun initializeOfflineFallbackApp(appCtx: Context): Boolean {
+    return runCatching {
+      val fallbackOptions = FirebaseOptions.Builder()
+        .setProjectId("offline-fallback-project")
+        .setApplicationId("1:100000000000:android:0000000000000000000000")
+        .setApiKey("OfflineFallbackKey00000000000000000000")
+        .build()
+      FirebaseApp.initializeApp(appCtx, fallbackOptions)
+      true
+    }.getOrDefault(FirebaseApp.getApps(appCtx).isNotEmpty())
+  }
+
   fun ensureFirebaseInitialized(context: Context): Boolean {
     val appCtx = context.applicationContext
     if (FirebaseApp.getApps(appCtx).isNotEmpty()) return true
     synchronized(lock) {
       if (FirebaseApp.getApps(appCtx).isNotEmpty()) return true
       if (NativeShieldBridge.isRobolectricHost()) {
-        return runCatching {
-          val testOptions = FirebaseOptions.Builder()
-            .setProjectId("robolectric-test-project")
-            .setApplicationId("1:100000000000:android:0000000000000000000000")
-            .setApiKey("RobolectricTestApiKey000000000000000000")
-            .build()
-          FirebaseApp.initializeApp(appCtx, testOptions)
-          true
-        }.getOrDefault(FirebaseApp.getApps(appCtx).isNotEmpty())
+        return initializeOfflineFallbackApp(appCtx)
       }
-      val cfg = loadVerifiedConfig(appCtx) ?: return false
+      val cfg = loadVerifiedConfig(appCtx)
+      if (cfg == null) {
+        return initializeOfflineFallbackApp(appCtx)
+      }
       return try {
         val builder = FirebaseOptions.Builder()
           .setProjectId(cfg.projectId)
@@ -164,7 +171,7 @@ internal object PersonalVaultLoader {
       } catch (_: IllegalStateException) {
         FirebaseApp.getApps(appCtx).isNotEmpty()
       } catch (_: Throwable) {
-        false
+        initializeOfflineFallbackApp(appCtx)
       }
     }
   }
@@ -187,7 +194,8 @@ internal object PersonalVaultLoader {
     ensureFirebaseInitialized(appCtx)
     val dbId = getFirestoreDatabaseId(appCtx)
     return if (dbId.isNotBlank()) {
-      FirebaseFirestore.getInstance(dbId)
+      runCatching { FirebaseFirestore.getInstance(dbId) }
+        .getOrElse { FirebaseFirestore.getInstance() }
     } else {
       FirebaseFirestore.getInstance()
     }

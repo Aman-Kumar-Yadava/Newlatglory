@@ -52,6 +52,7 @@ import com.example.python.PyLockCipher
 import com.example.python.PythonRuntimeManager
 import com.example.python.RunnerStatus
 import com.example.python.TerminalLine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -514,57 +515,72 @@ class PyRunnerViewModel(
 
   private fun refreshInitialStartupState() {
     viewModelScope.launch {
-      val isGoogleAdmin = repo.checkIsGoogleAdmin()
-      val isAdmin = true
+      try {
+        val isGoogleAdmin = repo.checkIsGoogleAdmin()
+        val isAdmin = true
 
-      val localVip = repo.loadCurrentLocalVipAccess(
-        deviceId = deviceShieldId,
-        deviceName = deviceName,
-        isAdminKnown = isAdmin,
-        isGoogleAdminKnown = isGoogleAdmin,
-      )
-      applyVerifiedVipState(localVip)
+        val localVip = repo.loadCurrentLocalVipAccess(
+          deviceId = deviceShieldId,
+          deviceName = deviceName,
+          isAdminKnown = isAdmin,
+          isGoogleAdminKnown = isGoogleAdmin,
+        )
+        applyVerifiedVipState(localVip)
 
-      val cfg = repo.fetchGlobalConfigOnce(force = false)
-      globalConfigFlow.value = cfg
-      applyTerminalBufferConfig(cfg)
+        val cfg = repo.fetchGlobalConfigOnce(force = false)
+        globalConfigFlow.value = cfg
+        applyTerminalBufferConfig(cfg)
 
-      val post = repo.fetchVipFreePostOnce(force = false)
-      vipFreePostFlow.value = post
+        val post = repo.fetchVipFreePostOnce(force = false)
+        vipFreePostFlow.value = post
 
-      syncBlockedDeviceState(isAdmin = isAdmin, force = false)
+        syncBlockedDeviceState(isAdmin = isAdmin, force = false)
 
-      lastForegroundSyncMs = System.currentTimeMillis()
-      repo.registerUserCheckInIfNeeded(
-        deviceId = deviceShieldId,
-        deviceName = deviceName,
-        appVersion = BuildConfig.VERSION_NAME,
-        vipActive = vipStateFlow.value.vipActive,
-      )
+        lastForegroundSyncMs = System.currentTimeMillis()
+        repo.registerUserCheckInIfNeeded(
+          deviceId = deviceShieldId,
+          deviceName = deviceName,
+          appVersion = BuildConfig.VERSION_NAME,
+          vipActive = vipStateFlow.value.vipActive,
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+      }
     }
   }
 
   fun onAppForegrounded() {
     viewModelScope.launch {
-      syncBlockedDeviceState(isAdmin = true, force = false)
+      try {
+        syncBlockedDeviceState(isAdmin = true, force = false)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+      }
     }
     val nowMs = System.currentTimeMillis()
     if (nowMs - lastForegroundSyncMs < LocalVipVaultStore.CONFIG_TTL_MS) return
     lastForegroundSyncMs = nowMs
     viewModelScope.launch {
-      val cfg = repo.fetchGlobalConfigOnce(force = false)
-      globalConfigFlow.value = cfg
-      applyTerminalBufferConfig(cfg)
+      try {
+        val cfg = repo.fetchGlobalConfigOnce(force = false)
+        globalConfigFlow.value = cfg
+        applyTerminalBufferConfig(cfg)
 
-      val post = repo.fetchVipFreePostOnce(force = false)
-      vipFreePostFlow.value = post
+        val post = repo.fetchVipFreePostOnce(force = false)
+        vipFreePostFlow.value = post
 
-      repo.registerUserCheckInIfNeeded(
-        deviceId = deviceShieldId,
-        deviceName = deviceName,
-        appVersion = BuildConfig.VERSION_NAME,
-        vipActive = vipStateFlow.value.vipActive,
-      )
+        repo.registerUserCheckInIfNeeded(
+          deviceId = deviceShieldId,
+          deviceName = deviceName,
+          appVersion = BuildConfig.VERSION_NAME,
+          vipActive = vipStateFlow.value.vipActive,
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+      }
     }
   }
 
@@ -986,30 +1002,35 @@ class PyRunnerViewModel(
 
   fun checkPendingGoogleLogin() {
     viewModelScope.launch {
-      consumePendingGoogleAuthIfAny(
-        repo = repo,
-        onAdminAuthSuccess = { email ->
-          showAdminLoginDialogFlow.value = false
-          handleAdminSignedIn(email = email, isGoogle = true)
-        },
-        onNotAdmin = { attemptedEmail ->
-          viewModelScope.launch {
-            val nextLock = repo.recordFailedAdminLoginAttempt(
-              deviceId = deviceShieldId,
-              deviceName = deviceName,
-              reason = "Unauthorized Google account: $attemptedEmail",
-            )
-            adminLockoutStatusFlow.value = nextLock
-            if (nextLock.locked) {
-              adminOnlineLoginErrorFlow.value =
-                "Device permanently blocked from Admin login after 5 failed attempts."
-            } else {
-              showAdminLoginDialogFlow.value = false
-              nonAdminDeniedEmailFlow.value = attemptedEmail.ifBlank { "Public Gmail" }
+      try {
+        consumePendingGoogleAuthIfAny(
+          repo = repo,
+          onAdminAuthSuccess = { email ->
+            showAdminLoginDialogFlow.value = false
+            handleAdminSignedIn(email = email, isGoogle = true)
+          },
+          onNotAdmin = { attemptedEmail ->
+            viewModelScope.launch {
+              val nextLock = repo.recordFailedAdminLoginAttempt(
+                deviceId = deviceShieldId,
+                deviceName = deviceName,
+                reason = "Unauthorized Google account: $attemptedEmail",
+              )
+              adminLockoutStatusFlow.value = nextLock
+              if (nextLock.locked) {
+                adminOnlineLoginErrorFlow.value =
+                  "Device permanently blocked from Admin login after 5 failed attempts."
+              } else {
+                showAdminLoginDialogFlow.value = false
+                nonAdminDeniedEmailFlow.value = attemptedEmail.ifBlank { "Public Gmail" }
+              }
             }
-          }
-        },
-      )
+          },
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+      }
     }
   }
 

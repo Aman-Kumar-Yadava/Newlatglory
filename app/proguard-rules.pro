@@ -1,8 +1,5 @@
-# R8 DEX obfuscation & repacking — hides internal class, method, and field names into package 'o.a9x'
--repackageclasses 'o.a9x'
--allowaccessmodification
--renamesourcefileattribute SourceFile
--keepattributes Signature,InnerClasses,EnclosingMethod
+# Keep generic signatures and inner-class metadata required by Compose, Coroutines, and Firebase
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
 
 # Chaquopy Python-Kotlin callback bridges
 -keep class com.chaquo.python.** { *; }
@@ -14,7 +11,7 @@
     public *;
 }
 
-# IntegrityGuard validates exact class/method structure of MainActivity, ComponentActivity, and ComposeView
+# Keep entrypoints, ViewModels, and Service
 -keep class com.example.MainActivity {
     public <init>();
     protected void onCreate(android.os.Bundle);
@@ -22,23 +19,17 @@
 }
 -keepnames class androidx.activity.ComponentActivity
 -keepnames class androidx.compose.ui.platform.ComposeView
--keep class com.example.service.PythonRunnerService
+-keep class com.example.service.PythonRunnerService { *; }
+-keep class * extends androidx.lifecycle.ViewModel { *; }
 
-# Keep ONLY JNI NativeShieldBridge stub and Firestore @Keep POJO data models (obfuscate all repositories, vaults & guards)
+# Keep JNI NativeShieldBridge, Firestore @Keep POJO data models, and CredentialManager
 -keep class com.example.security.NativeShieldBridge { *; }
 -keep @androidx.annotation.Keep class com.example.firebase.* { *; }
 -keepclassmembers @androidx.annotation.Keep class com.example.firebase.* { *; }
 -keep class com.google.android.play.core.integrity.** { *; }
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
 
-# Strip all debug/info logs and source line leakage in release DEX
--optimizationpasses 5
--assumenosideeffects class android.util.Log {
-    public static boolean isLoggable(java.lang.String, int);
-    public static int v(...);
-    public static int d(...);
-    public static int i(...);
-    public static int w(...);
-}
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**

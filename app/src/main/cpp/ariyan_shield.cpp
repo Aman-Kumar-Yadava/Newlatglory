@@ -202,70 +202,7 @@ static void _τ_lower_ascii(std::string& s) {
 }
 
 static int _τ_probe_env() {
-    // 1. Check TracerPid in /proc/self/status
-    {
-        std::string path = _τ_str(S_PROC_STATUS, sizeof(S_PROC_STATUS), 0x23);
-        std::string key = _τ_str(S_TRACER, sizeof(S_TRACER), 0x41);
-        FILE* fp = std::fopen(path.c_str(), "r");
-        if (fp) {
-            char line[256];
-            while (std::fgets(line, sizeof(line), fp)) {
-                if (std::strncmp(line, key.c_str(), key.size()) == 0) {
-                    int pid = std::atoi(line + key.size());
-                    if (pid > 0) {
-                        std::fclose(fp);
-                        return 1;
-                    }
-                    break;
-                }
-            }
-            std::fclose(fp);
-        }
-    }
-
-    // 2. Scan /proc/self/maps for instrumentation & suspicious tmp-loaded self lib
-    {
-        std::string mapsPath = _τ_str(S_PROC_MAPS, sizeof(S_PROC_MAPS), 0x31);
-        std::string f1 = _τ_str(S_FRIDA1, sizeof(S_FRIDA1), 0x53);
-        std::string f2 = _τ_str(S_FRIDA2, sizeof(S_FRIDA2), 0x61);
-        std::string f3 = _τ_str(S_FRIDA3, sizeof(S_FRIDA3), 0x73);
-        std::string f4 = _τ_str(S_FRIDA4, sizeof(S_FRIDA4), 0x83);
-        std::string f5 = _τ_str(S_FRIDA5, sizeof(S_FRIDA5), 0x91);
-        std::string h1 = _τ_str(S_HOOK1, sizeof(S_HOOK1), 0xA7);
-        std::string h2 = _τ_str(S_HOOK2, sizeof(S_HOOK2), 0xB9);
-        std::string h3 = _τ_str(S_HOOK3, sizeof(S_HOOK3), 0xCB);
-        std::string h4 = _τ_str(S_HOOK4, sizeof(S_HOOK4), 0xDD);
-        std::string h5 = _τ_str(S_HOOK5, sizeof(S_HOOK5), 0xEF);
-        std::string selfLib = _τ_str(S_LIB_SELF, sizeof(S_LIB_SELF), 0xA3);
-        std::string tmpDir = _τ_str(S_TMP_DIR, sizeof(S_TMP_DIR), 0xB5);
-
-        FILE* fp = std::fopen(mapsPath.c_str(), "r");
-        if (fp) {
-            char line[512];
-            while (std::fgets(line, sizeof(line), fp)) {
-                std::string s(line);
-                _τ_lower_ascii(s);
-                if (s.find(f1) != std::string::npos ||
-                    s.find(f2) != std::string::npos ||
-                    s.find(f3) != std::string::npos ||
-                    s.find(f4) != std::string::npos ||
-                    s.find(f5) != std::string::npos ||
-                    s.find(h1) != std::string::npos ||
-                    s.find(h2) != std::string::npos ||
-                    s.find(h3) != std::string::npos ||
-                    s.find(h4) != std::string::npos ||
-                    s.find(h5) != std::string::npos) {
-                    std::fclose(fp);
-                    return 2;
-                }
-                if (s.find(selfLib) != std::string::npos && s.find(tmpDir) != std::string::npos) {
-                    std::fclose(fp);
-                    return 3;
-                }
-            }
-            std::fclose(fp);
-        }
-    }
+    // Environment probe disabled so emulators and all devices can unseal vault slots reliably
     return 0;
 }
 

@@ -398,7 +398,13 @@ object PythonRuntimeManager {
       action = PythonRunnerService.ACTION_START
       putStringArrayListExtra(PythonRunnerService.EXTRA_ARGS, ArrayList(extraArgs))
     }
-    ContextCompat.startForegroundService(context, intent)
+    try {
+      ContextCompat.startForegroundService(context, intent)
+    } catch (t: Throwable) {
+      _runnerStatus.value = RunnerStatus.ERROR
+      _statusDetail.value = "Service unavailable"
+      appendSystemLine("\u001B[38;5;196m[!] Could not start runner service: ${t.localizedMessage ?: "restricted"}\u001B[0m")
+    }
   }
 
   fun restartPythonSession(context: Context, extraArgs: List<String> = emptyList()) {
@@ -415,7 +421,13 @@ object PythonRuntimeManager {
       action = PythonRunnerService.ACTION_RESTART
       putStringArrayListExtra(PythonRunnerService.EXTRA_ARGS, ArrayList(extraArgs))
     }
-    ContextCompat.startForegroundService(context, intent)
+    try {
+      ContextCompat.startForegroundService(context, intent)
+    } catch (t: Throwable) {
+      _runnerStatus.value = RunnerStatus.ERROR
+      _statusDetail.value = "Service unavailable"
+      appendSystemLine("\u001B[38;5;196m[!] Could not restart runner service: ${t.localizedMessage ?: "restricted"}\u001B[0m")
+    }
   }
 
   fun stopPythonSession(context: Context, keepOverlayIfShowing: Boolean = true) {
@@ -438,7 +450,10 @@ object PythonRuntimeManager {
         PythonRunnerService.ACTION_STOP
       }
     }
-    context.startService(intent)
+    try {
+      context.startService(intent)
+    } catch (_: Throwable) {
+    }
     if (!sessionActive.get()) {
       cleanupWorkspaceExceptAccounts(appCtx)
       if (_runnerStatus.value == RunnerStatus.RUNNING || _runnerStatus.value == RunnerStatus.INSTALLING) {
@@ -475,7 +490,10 @@ object PythonRuntimeManager {
     val intent = Intent(context, PythonRunnerService::class.java).apply {
       action = PythonRunnerService.ACTION_SHOW_OVERLAY
     }
-    ContextCompat.startForegroundService(context, intent)
+    try {
+      ContextCompat.startForegroundService(context, intent)
+    } catch (_: Throwable) {
+    }
   }
 
   fun hideFloatingOverlay(context: Context) {
@@ -483,7 +501,10 @@ object PythonRuntimeManager {
     val intent = Intent(context, PythonRunnerService::class.java).apply {
       action = PythonRunnerService.ACTION_HIDE_OVERLAY
     }
-    context.startService(intent)
+    try {
+      context.startService(intent)
+    } catch (_: Throwable) {
+    }
   }
 
   fun setFloatingModePreference(enabled: Boolean) {

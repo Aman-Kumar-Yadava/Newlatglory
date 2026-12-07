@@ -182,21 +182,27 @@ class PythonRunnerService : Service() {
   }
 
   private fun startForegroundWithNotification(title: String, text: String) {
-    val notification = buildNotification(title, text)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    try {
+      val notification = buildNotification(title, text)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+    } catch (_: Throwable) {
     }
   }
 
   private fun updateNotification(title: String, text: String) {
-    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    nm.notify(NOTIFICATION_ID, buildNotification(title, text))
+    try {
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      nm.notify(NOTIFICATION_ID, buildNotification(title, text))
+    } catch (_: Throwable) {
+    }
   }
 
   private fun buildNotification(title: String, text: String): Notification {

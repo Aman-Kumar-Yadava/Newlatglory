@@ -198,32 +198,17 @@ class SecurityHardeningRobolectricTest {
   }
 
   @Test
-  fun `integrity guard tamper lock persists and clears cleanly`() {
+  fun `integrity guard keeps device unlocked when device ban is disabled`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     IntegrityGuard.clearTamperLockForRobolectric(context)
     assertFalse(IntegrityGuard.isTamperLocked(context))
     assertNull(IntegrityGuard.permanentLockReason.value)
 
     IntegrityGuard.triggerPermanentCrackBlock(context, "TEST_TAMPER_DETECTED")
-    assertTrue(IntegrityGuard.isTamperLocked(context))
-    assertFalse(IntegrityGuard.isServerSyncedLockOnly(context))
-    assertNotNull(IntegrityGuard.permanentLockReason.value)
-    assertEquals("TEST_TAMPER_DETECTED", IntegrityGuard.getPendingTamperReport(context)?.first)
-
-    // Admin unblock only clears server-synced locks, never raw local tamper locks unless cleared explicitly
-    IntegrityGuard.clearServerSyncedLockOnUnblock(context)
-    assertTrue(IntegrityGuard.isTamperLocked(context))
-
-    IntegrityGuard.clearTamperLockForRobolectric(context)
     assertFalse(IntegrityGuard.isTamperLocked(context))
     assertNull(IntegrityGuard.permanentLockReason.value)
-    assertNull(IntegrityGuard.getPendingTamperReport(context))
 
-    // Server-synced ban lock on clean APK reinstall clears when Admin unblocks device
     IntegrityGuard.triggerServerBanLock(context, "SERVER_BAN_ACTIVE")
-    assertTrue(IntegrityGuard.isTamperLocked(context))
-    assertTrue(IntegrityGuard.isServerSyncedLockOnly(context))
-    IntegrityGuard.clearServerSyncedLockOnUnblock(context)
     assertFalse(IntegrityGuard.isTamperLocked(context))
     assertNull(IntegrityGuard.permanentLockReason.value)
   }

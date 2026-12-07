@@ -50,7 +50,6 @@ object NativeShieldBridge {
     if (isRobolectricHost()) return true
     if (!ensureLoaded()) return false
     return try {
-      if (nativeProbe() != 0) return false
       val appCtx = context.applicationContext
       val lut = RuntimeVault.loadLutAssetBytes(appCtx)
       val pkgName = appCtx.packageName
