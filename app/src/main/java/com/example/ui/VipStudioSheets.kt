@@ -145,10 +145,11 @@ internal fun VipAccessDialog(
         .testTag("vip_access_dialog"),
     ) {
       Box(modifier = Modifier.fillMaxWidth()) {
-        Image(
-          painter = painterResource(R.drawable.img_vip_sovereign_backdrop_1796487892392),
+        AsyncDrawableImage(
+          resId = R.drawable.img_vip_sovereign_backdrop_1796487892392,
           contentDescription = null,
           contentScale = ContentScale.Crop,
+          maxDimPx = 720,
           modifier = Modifier
             .matchParentSize()
             .alpha(0.38f),
@@ -284,10 +285,11 @@ internal fun VipAccessDialog(
             modifier = Modifier.fillMaxWidth(),
           ) {
             Box(modifier = Modifier.fillMaxWidth()) {
-              Image(
-                painter = painterResource(R.drawable.img_vip_lounge_card_1796487891749),
+              AsyncDrawableImage(
+                resId = R.drawable.img_vip_lounge_card_1796487891749,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                maxDimPx = 720,
                 modifier = Modifier
                   .matchParentSize()
                   .alpha(0.68f),
@@ -315,10 +317,11 @@ internal fun VipAccessDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                   ) {
-                    Image(
-                      painter = painterResource(R.drawable.img_a9x_emblem),
+                    AsyncDrawableImage(
+                      resId = R.drawable.img_a9x_emblem,
                       contentDescription = null,
                       contentScale = ContentScale.Crop,
+                      maxDimPx = 192,
                       modifier = Modifier
                         .size(width = 30.dp, height = 20.dp)
                         .clip(RoundedCornerShape(6.dp)),

@@ -135,6 +135,12 @@
     <string name="pkg_overlay_title">Installing Modules, Please Wait</string>
     <string name="pkg_overlay_subtitle">Setting up Python modules and libraries for the first time, please wait a few seconds…</string>
     <string name="pkg_overlay_error_title">Module Installation Incomplete</string>
+    <string name="pkg_overlay_hide_button">Hide &amp; Browse App</string>
+    <string name="cd_hide_module_install">Close module installer</string>
+    <string name="pkg_minimized_installing">Installing modules (%1$d%%) · Tap to view</string>
+    <string name="pkg_minimized_paused">Modules not installed · Tap to open</string>
+    <string name="pkg_minimized_show">Show</string>
+    <string name="cd_dismiss_module_bar">Dismiss module status bar</string>
     <string name="vip_sync_button">Sync Status</string>
     <string name="vip_unlock_celebration_title">VIP ENGINE UNLOCKED</string>
     <string name="vip_unlock_celebration_sub">Royal Cyber-Angel Power Activated</string>

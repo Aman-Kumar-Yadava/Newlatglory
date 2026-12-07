@@ -407,10 +407,11 @@ internal fun VipUnlockCelebrationOverlay(
             },
           contentAlignment = Alignment.Center,
         ) {
-          Image(
-            painter = painterResource(R.drawable.img_a9x_emblem),
+          AsyncDrawableImage(
+            resId = R.drawable.img_a9x_emblem,
             contentDescription = null,
             contentScale = ContentScale.Crop,
+            maxDimPx = 256,
             modifier = Modifier
               .size(92.dp)
               .clip(CircleShape)

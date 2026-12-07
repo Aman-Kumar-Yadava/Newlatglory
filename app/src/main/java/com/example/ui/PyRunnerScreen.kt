@@ -63,6 +63,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -171,28 +172,27 @@ import com.example.ui.theme.RoyalAmber
 import com.example.ui.theme.RoyalGold
 import com.example.ui.theme.SignalAmber
 import com.example.ui.theme.SignalCrimson
-import com.example.firebase.PersonalVaultLoader
 import com.example.ui.theme.SovereignPanelBase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun PyRunnerScreen() {
   val context = LocalContext.current
   val application = context.applicationContext as Application
   val activity = remember(context) { context.findActivity() }
-  val credentialManager = remember(activity, context) { CredentialManager.create(activity ?: context) }
+  val getCredentialManager: () -> CredentialManager = remember(activity, context) {
+    { CredentialManager.create(activity ?: context) }
+  }
   val viewModel: PyRunnerViewModel = viewModel(
     factory = viewModelFactory {
       initializer {
-        val firestore = PersonalVaultLoader.getFirestore(application)
         PyRunnerViewModel(
           app = application,
-          repo = VipAndPresenceRepository(
-            context = application,
-            db = firestore,
-          ),
+          repo = VipAndPresenceRepository(context = application),
         )
       }
     },
@@ -205,9 +205,11 @@ fun PyRunnerScreen() {
   // Device ban lock screen disabled
 
   LaunchedEffect(Unit) {
+    delay(1_200L)
     val act = context.findActivity()
-    IntegrityGuard.verifyOrExit(context, act)
-    kotlinx.coroutines.delay(650L)
+    withContext(Dispatchers.IO) {
+      IntegrityGuard.verify(context, null)
+    }
     IntegrityGuard.verifyOrExit(context, act)
   }
 
@@ -228,7 +230,6 @@ fun PyRunnerScreen() {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
-          IntegrityGuard.verifyOrExit(context, context.findActivity())
           viewModel.refreshOverlayPermission()
           viewModel.checkPendingGoogleLogin()
           viewModel.onAppForegrounded()
@@ -446,7 +447,7 @@ fun PyRunnerScreen() {
       onClearError = viewModel::clearAdminOnlineLoginError,
       onSubmitOnlineLogin = viewModel::loginAdminWithOnlineCredentials,
       onGoogleLoginClick = {
-        viewModel.onGoogleAdminLoginClicked(activity ?: context, credentialManager)
+        viewModel.onGoogleAdminLoginClicked(activity ?: context, getCredentialManager())
       },
       onBrowserLoginClick = {
         viewModel.onBrowserAdminLoginClicked(activity ?: context)
@@ -568,7 +569,7 @@ fun PyRunnerScreen() {
         OutlinedButton(
           onClick = {
             viewModel.dismissAuthCancelledDialog()
-            viewModel.onGoogleAdminLoginClicked(activity ?: context, credentialManager)
+            viewModel.onGoogleAdminLoginClicked(activity ?: context, getCredentialManager())
           },
           border = BorderStroke(1.dp, ElectricCyan),
           colors = ButtonDefaults.outlinedButtonColors(contentColor = ElectricCyan),
@@ -618,7 +619,7 @@ fun PyRunnerScreen() {
         OutlinedButton(
           onClick = {
             viewModel.dismissAdminAuthError()
-            viewModel.onGoogleAdminLoginClicked(activity ?: context, credentialManager)
+            viewModel.onGoogleAdminLoginClicked(activity ?: context, getCredentialManager())
           },
           border = BorderStroke(1.dp, ElectricCyan),
           colors = ButtonDefaults.outlinedButtonColors(contentColor = ElectricCyan),
@@ -678,7 +679,7 @@ fun PyRunnerScreen() {
       onDirectDownloadPyLock = viewModel::downloadLockedPyScriptToDownloads,
       onClearPyLockTool = viewModel::clearPyLockTool,
       onClearPyLockMessages = viewModel::clearPyLockMessages,
-      onSignOutAdmin = { viewModel.signOutAdmin(credentialManager) },
+      onSignOutAdmin = { viewModel.signOutAdmin(getCredentialManager()) },
       onRefreshKeys = viewModel::adminRefreshKeys,
       onForceSyncUsers = viewModel::adminForceSyncUsers,
       onCreateKey = viewModel::adminCreateKey,
@@ -729,10 +730,11 @@ fun PyRunnerScreen() {
           ),
         ),
     ) {
-      Image(
-        painter = painterResource(R.drawable.img_vip_sovereign_backdrop_1796487892392),
+      AsyncDrawableImage(
+        resId = R.drawable.img_vip_sovereign_backdrop_1796487892392,
         contentDescription = null,
         contentScale = ContentScale.Crop,
+        maxDimPx = 960,
         modifier = Modifier
           .fillMaxSize()
           .graphicsLayer {
@@ -1124,6 +1126,91 @@ fun PyRunnerScreen() {
             }
           }
 
+          var isMinimizedPkgBarDismissed by remember(state.isPackageOverlayHidden) {
+            mutableStateOf(false)
+          }
+          val showMinimizedPkgBar = state.isPackageOverlayHidden &&
+            state.packageInstallStatus != PackageInstallStatus.READY &&
+            !isMinimizedPkgBarDismissed
+
+          AnimatedVisibility(visible = showMinimizedPkgBar) {
+            val isPkgErr = state.packageInstallStatus == PackageInstallStatus.ERROR
+            val pkgAccent = if (isPkgErr) SignalCrimson else if (isVip) ImperialGoldBright else ElectricCyan
+            val pct = (state.packageProgressFraction.coerceIn(0f, 1f) * 100f).toInt()
+            Surface(
+              color = Color(0xD80A101E),
+              shape = RoundedCornerShape(12.dp),
+              border = BorderStroke(1.dp, pkgAccent.copy(alpha = 0.55f)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = viewModel::showPackageInstallOverlay)
+                .testTag("package_install_minimized_bar"),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                if (isPkgErr) {
+                  Icon(
+                    imageVector = AppIcons.WarningAmber,
+                    contentDescription = null,
+                    tint = SignalCrimson,
+                    modifier = Modifier.size(16.dp),
+                  )
+                } else {
+                  CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = pkgAccent,
+                    modifier = Modifier.size(15.dp),
+                  )
+                }
+                Text(
+                  text = if (isPkgErr) {
+                    stringResource(R.string.pkg_minimized_paused)
+                  } else {
+                    stringResource(R.string.pkg_minimized_installing, pct)
+                  },
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                  color = Color(0xFFE2E8F0),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                Surface(
+                  color = pkgAccent.copy(alpha = 0.16f),
+                  shape = RoundedCornerShape(999.dp),
+                  border = BorderStroke(0.8.dp, pkgAccent.copy(alpha = 0.55f)),
+                ) {
+                  Text(
+                    text = stringResource(R.string.pkg_minimized_show),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                      fontWeight = FontWeight.Bold,
+                      fontSize = 10.sp,
+                    ),
+                    color = pkgAccent,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  )
+                }
+                IconButton(
+                  onClick = { isMinimizedPkgBarDismissed = true },
+                  modifier = Modifier
+                    .size(48.dp)
+                    .testTag("package_minimized_dismiss_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.cd_dismiss_module_bar),
+                    tint = Color(0xFF94A3B8),
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+            }
+          }
+
           AnimatedVisibility(visible = isVip) {
             VipUltraCommandDeck(
               remainingSeconds = state.vipState.remainingSeconds,
@@ -1215,11 +1302,13 @@ fun PyRunnerScreen() {
     progressFraction = state.packageProgressFraction,
     progressText = state.packageProgressText,
     errorDetail = state.packageErrorDetail,
+    isHidden = state.isPackageOverlayHidden,
     isVip = isVip,
     neonEdgeBrush = neonEdgeBrush,
     rgbSweepBrush = rgbSweepBrush,
     rgbAngle = rgbAngle,
     onRetry = viewModel::retryPackageBootstrap,
+    onHide = viewModel::hidePackageInstallOverlay,
   )
 
   VipUnlockCelebrationOverlay(
@@ -1237,16 +1326,23 @@ private fun ModuleInstallWingsOverlay(
   progressFraction: Float,
   progressText: String,
   errorDetail: String,
+  isHidden: Boolean,
   isVip: Boolean,
   neonEdgeBrush: Brush,
   rgbSweepBrush: Brush,
   rgbAngle: Float,
   onRetry: () -> Unit,
+  onHide: () -> Unit,
 ) {
-  val visible = status == PackageInstallStatus.IDLE ||
-    status == PackageInstallStatus.CHECKING ||
-    status == PackageInstallStatus.INSTALLING ||
-    status == PackageInstallStatus.ERROR
+  val visible = !isHidden && (
+    status == PackageInstallStatus.IDLE ||
+      status == PackageInstallStatus.CHECKING ||
+      status == PackageInstallStatus.INSTALLING ||
+      status == PackageInstallStatus.ERROR
+    )
+  BackHandler(enabled = visible) {
+    onHide()
+  }
   val isError = status == PackageInstallStatus.ERROR
   val targetProgress = when (status) {
     PackageInstallStatus.IDLE -> 0.04f
@@ -1280,7 +1376,11 @@ private fun ModuleInstallWingsOverlay(
             radius = 960f,
           ),
         )
-        .clickable(enabled = true, onClick = {})
+        .clickable(
+          interactionSource = remember { MutableInteractionSource() },
+          indication = null,
+          onClick = onHide,
+        )
         .padding(horizontal = 22.dp, vertical = 20.dp),
       contentAlignment = Alignment.Center,
     ) {
@@ -1295,11 +1395,18 @@ private fun ModuleInstallWingsOverlay(
         modifier = Modifier
           .fillMaxWidth()
           .widthIn(max = 420.dp)
+          .clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = {},
+          )
           .testTag("package_install_banner"),
       ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
         Column(
           modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .background(
               Brush.verticalGradient(
                 colors = listOf(
@@ -1309,9 +1416,9 @@ private fun ModuleInstallWingsOverlay(
                 ),
               ),
             )
-            .padding(horizontal = 20.dp, vertical = 22.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(12.dp),
+          verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
           Surface(
             color = accentColor.copy(alpha = 0.15f),
@@ -1330,10 +1437,11 @@ private fun ModuleInstallWingsOverlay(
             )
           }
 
-          Image(
-            painter = painterResource(R.drawable.img_a9x_emblem),
+          AsyncDrawableImage(
+            resId = R.drawable.img_a9x_emblem,
             contentDescription = "ARIYAN GLORY PRO A9X Emblem",
             contentScale = ContentScale.Crop,
+            maxDimPx = 512,
             modifier = Modifier
               .size(width = 148.dp, height = 98.dp)
               .clip(RoundedCornerShape(16.dp))
@@ -1443,6 +1551,58 @@ private fun ModuleInstallWingsOverlay(
               )
             }
           }
+
+          OutlinedButton(
+            onClick = onHide,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, Color(0xFF64748B).copy(alpha = 0.65f)),
+            colors = ButtonDefaults.outlinedButtonColors(
+              containerColor = Color(0x221E293B),
+              contentColor = Color(0xFFE2E8F0),
+            ),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("package_overlay_hide_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Close,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = stringResource(R.string.pkg_overlay_hide_button),
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            )
+          }
+        }
+
+        IconButton(
+          onClick = onHide,
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(6.dp)
+            .size(48.dp)
+            .testTag("package_overlay_close_button"),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(32.dp)
+              .clip(CircleShape)
+              .background(Color(0x551E293B))
+              .border(1.dp, Color(0x6694A3B8), CircleShape),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Default.Close,
+              contentDescription = stringResource(R.string.cd_hide_module_install),
+              tint = Color(0xFFF1F5F9),
+              modifier = Modifier.size(17.dp),
+            )
+          }
+        }
         }
       }
     }
@@ -1971,10 +2131,11 @@ private fun CyberHeaderStrip(
               .border(1.5.dp, if (isVip) ImperialGoldBright else statusColor, CircleShape),
             contentAlignment = Alignment.Center,
           ) {
-            Image(
-              painter = painterResource(R.drawable.app_icon_fg_1795872182028),
+            AsyncDrawableImage(
+              resId = R.drawable.app_icon_fg_1795872182028,
               contentDescription = stringResource(R.string.app_name),
               contentScale = ContentScale.Crop,
+              maxDimPx = 192,
               modifier = Modifier.fillMaxSize(),
             )
           }
@@ -2228,10 +2389,11 @@ private fun VipUltraCommandDeck(
       .testTag("vip_command_deck"),
   ) {
     Box(modifier = Modifier.fillMaxWidth()) {
-      Image(
-        painter = painterResource(R.drawable.img_vip_lounge_card_1796487891749),
+      AsyncDrawableImage(
+        resId = R.drawable.img_vip_lounge_card_1796487891749,
         contentDescription = null,
         contentScale = ContentScale.Crop,
+        maxDimPx = 720,
         modifier = Modifier
           .matchParentSize()
           .alpha(0.32f),
@@ -2781,10 +2943,11 @@ private fun CyberTerminalStage(
           "RELAXED" -> 4.dp to 7
           else -> 1.5.dp to 5
         }
-        Image(
-          painter = painterResource(R.drawable.img_a9x_emblem),
+        AsyncDrawableImage(
+          resId = R.drawable.img_a9x_emblem,
           contentDescription = null,
           contentScale = ContentScale.Fit,
+          maxDimPx = 512,
           modifier = Modifier
             .align(Alignment.Center)
             .fillMaxWidth(0.76f)

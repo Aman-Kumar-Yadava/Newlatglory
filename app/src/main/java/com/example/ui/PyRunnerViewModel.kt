@@ -111,6 +111,7 @@ data class PyRunnerUiState(
   val packageProgressText: String = "",
   val packageProgressFraction: Float = 0f,
   val packageErrorDetail: String = "",
+  val isPackageOverlayHidden: Boolean = false,
   val vipState: VipAccessState = VipAccessState(),
   val vipErrorMessage: String? = null,
   val isVipSyncing: Boolean = false,
@@ -162,16 +163,23 @@ class PyRunnerViewModel(
   private val repo: VipAndPresenceRepository,
 ) : ViewModel() {
 
-  private val deviceShieldId: String = repo.computeDeviceShieldId(app)
+  private val deviceShieldId: String
+    get() = repo.computeDeviceShieldId(app)
   private val deviceName: String = repo.computeReadableDeviceName()
-  private val currentSigningCertSha256: String = IntegrityGuard.getSigningCertSha256(app)
+  @Volatile
+  private var cachedSigningCertSha256: String = ""
+  private val currentSigningCertSha256: String
+    get() {
+      val cached = cachedSigningCertSha256
+      if (cached.isNotEmpty()) return cached
+      return IntegrityGuard.getSigningCertSha256(app).also { cachedSigningCertSha256 = it }
+    }
 
   private val commandInputFlow = MutableStateFlow("")
   private val elapsedSecondsFlow = MutableStateFlow(0L)
-  private val overlayPermissionFlow = MutableStateFlow(Settings.canDrawOverlays(app))
+  private val overlayPermissionFlow = MutableStateFlow(false)
   private val vipStateFlow = MutableStateFlow(
     VipAccessState(
-      deviceShieldId = deviceShieldId,
       deviceName = deviceName,
     ),
   )
@@ -179,18 +187,19 @@ class PyRunnerViewModel(
   private val isVipSyncingFlow = MutableStateFlow(false)
   private val vipUnlockCelebrationKeyFlow = MutableStateFlow<String?>(null)
   private val vipUnlockCelebrationDurationFlow = MutableStateFlow("")
-  private val vipFreePostFlow = MutableStateFlow(repo.loadCachedVipFreePost())
+  private val vipFreePostFlow = MutableStateFlow(VipFreePostRecord())
   private val adminKeysFlow = MutableStateFlow<List<VipKeyRecord>>(emptyList())
   private val adminBlockedDevicesFlow = MutableStateFlow<List<BlockedDeviceRecord>>(emptyList())
   private val adminLockoutsFlow = MutableStateFlow<List<AdminLockoutRecord>>(emptyList())
-  private val adminUsersFlow = MutableStateFlow(repo.loadCachedAdminUsers())
-  private val usersLastSyncedMsFlow = MutableStateFlow(repo.getAdminUsersCachedAtMs())
-  private val adminLockoutStatusFlow = MutableStateFlow(repo.getLocalAdminLockoutStatus())
+  private val adminUsersFlow = MutableStateFlow<List<AppUserRecord>>(emptyList())
+  private val usersLastSyncedMsFlow = MutableStateFlow(0L)
+  private val adminLockoutStatusFlow = MutableStateFlow(AdminLockoutStatus())
   private val isAdminSyncingFlow = MutableStateFlow(false)
   private val adminNoticeFlow = MutableStateFlow<String?>(null)
-  private val globalConfigFlow = MutableStateFlow(repo.loadCachedGlobalConfig())
+  private val globalConfigFlow = MutableStateFlow(GlobalAppConfigRecord())
   private val dismissedServerUpdateUrlFlow = MutableStateFlow<String?>(null)
   private val dismissedTopNotifSignatureFlow = MutableStateFlow<String?>(null)
+  private val isPackageOverlayHiddenFlow = MutableStateFlow(false)
   @Volatile private var lastForegroundSyncMs: Long = 0L
   private var postStartWatchdogJob: Job? = null
 
@@ -238,12 +247,14 @@ class PyRunnerViewModel(
     PythonRuntimeManager.packageProgressText,
     PythonRuntimeManager.packageProgressFraction,
     PythonRuntimeManager.packageErrorDetail,
-  ) { status, text, fraction, errDetail ->
+    isPackageOverlayHiddenFlow,
+  ) { status, text, fraction, errDetail, isHidden ->
     PackageBootstrapSnapshot(
       status = status,
       progressText = text,
       progressFraction = fraction,
       errorDetail = errDetail,
+      isOverlayHidden = isHidden,
     )
   }
 
@@ -416,6 +427,7 @@ class PyRunnerViewModel(
         packageProgressText = pkg.progressText,
         packageProgressFraction = pkg.progressFraction,
         packageErrorDetail = pkg.errorDetail,
+        isPackageOverlayHidden = pkg.isOverlayHidden,
         vipState = meta.vipPortal.vipState.copy(isBlocked = false, blockReason = ""),
         vipErrorMessage = meta.vipPortal.vipErrorMessage,
         isVipSyncing = meta.vipPortal.isVipSyncing,
@@ -446,7 +458,7 @@ class PyRunnerViewModel(
         isVaultSecretsSaving = meta.vaultUi.isSaving,
         vaultSecretsError = meta.vaultUi.error,
         vaultSecretsSuccess = meta.vaultUi.success,
-        currentSigningCertSha256 = currentSigningCertSha256,
+        currentSigningCertSha256 = cachedSigningCertSha256,
         permanentLockReason = null,
         pyLockToolState = pyLockState,
         adminTamperAlerts = meta.vercelUi.tamperAlerts,
@@ -460,27 +472,13 @@ class PyRunnerViewModel(
       scope = viewModelScope,
       started = SharingStarted.WhileSubscribed(5_000),
       initialValue = PyRunnerUiState(
-        hasOverlayPermission = Settings.canDrawOverlays(app),
-        vipState = repo.loadCurrentLocalVipAccess(deviceShieldId, deviceName, isAdminKnown = true),
-        vipFreePost = repo.loadCachedVipFreePost(),
-        globalConfig = repo.loadCachedGlobalConfig(),
+        vipState = VipAccessState(deviceName = deviceName),
         adminLockoutStatus = AdminLockoutStatus(),
-        currentSigningCertSha256 = currentSigningCertSha256,
         permanentLockReason = null,
       ),
     )
 
   init {
-    IntegrityGuard.clearServerSyncedLockOnUnblock(app)
-    repo.clearCachedBlockedStatus()
-    applyTerminalBufferConfig(globalConfigFlow.value)
-    val initialLocalVip = repo.loadCurrentLocalVipAccess(
-      deviceId = deviceShieldId,
-      deviceName = deviceName,
-      isAdminKnown = true,
-    )
-    applyVerifiedVipState(initialLocalVip)
-    PythonRuntimeManager.bootstrapRuntimePackagesIfNeeded(app)
     startElapsedAndVipCountdownTicker()
     refreshInitialStartupState()
   }
@@ -491,7 +489,16 @@ class PyRunnerViewModel(
   }
 
   fun retryPackageBootstrap() {
+    isPackageOverlayHiddenFlow.value = false
     PythonRuntimeManager.bootstrapRuntimePackagesIfNeeded(app, forceRetry = true)
+  }
+
+  fun hidePackageInstallOverlay() {
+    isPackageOverlayHiddenFlow.value = true
+  }
+
+  fun showPackageInstallOverlay() {
+    isPackageOverlayHiddenFlow.value = false
   }
 
   fun dismissVipUnlockCelebration() {
@@ -514,13 +521,38 @@ class PyRunnerViewModel(
   }
 
   private fun refreshInitialStartupState() {
-    viewModelScope.launch {
+    lastForegroundSyncMs = System.currentTimeMillis()
+    viewModelScope.launch(Dispatchers.IO) {
       try {
+        PythonRuntimeManager.bootstrapRuntimePackagesIfNeeded(app)
+        overlayPermissionFlow.value = runCatching { Settings.canDrawOverlays(app) }.getOrDefault(false)
+        IntegrityGuard.verifyOrExit(app)
+        IntegrityGuard.clearServerSyncedLockOnUnblock(app)
+        repo.clearCachedBlockedStatus()
+
+        val shieldId = deviceShieldId
+        cachedSigningCertSha256 = IntegrityGuard.getSigningCertSha256(app)
+
+        val cachedCfg = repo.loadCachedGlobalConfig()
+        globalConfigFlow.value = cachedCfg
+        applyTerminalBufferConfig(cachedCfg)
+        vipFreePostFlow.value = repo.loadCachedVipFreePost()
+        adminUsersFlow.value = repo.loadCachedAdminUsers()
+        usersLastSyncedMsFlow.value = repo.getAdminUsersCachedAtMs()
+        adminLockoutStatusFlow.value = repo.getLocalAdminLockoutStatus()
+
+        val initialLocalVip = repo.loadCurrentLocalVipAccess(
+          deviceId = shieldId,
+          deviceName = deviceName,
+          isAdminKnown = true,
+        )
+        applyVerifiedVipState(initialLocalVip)
+
         val isGoogleAdmin = repo.checkIsGoogleAdmin()
         val isAdmin = true
 
         val localVip = repo.loadCurrentLocalVipAccess(
-          deviceId = deviceShieldId,
+          deviceId = shieldId,
           deviceName = deviceName,
           isAdminKnown = isAdmin,
           isGoogleAdminKnown = isGoogleAdmin,
@@ -538,7 +570,7 @@ class PyRunnerViewModel(
 
         lastForegroundSyncMs = System.currentTimeMillis()
         repo.registerUserCheckInIfNeeded(
-          deviceId = deviceShieldId,
+          deviceId = shieldId,
           deviceName = deviceName,
           appVersion = BuildConfig.VERSION_NAME,
           vipActive = vipStateFlow.value.vipActive,
@@ -551,19 +583,16 @@ class PyRunnerViewModel(
   }
 
   fun onAppForegrounded() {
-    viewModelScope.launch {
+    val nowMs = System.currentTimeMillis()
+    val shouldSync = nowMs - lastForegroundSyncMs >= LocalVipVaultStore.CONFIG_TTL_MS
+    if (shouldSync) {
+      lastForegroundSyncMs = nowMs
+    }
+    viewModelScope.launch(Dispatchers.IO) {
       try {
         syncBlockedDeviceState(isAdmin = true, force = false)
-      } catch (e: CancellationException) {
-        throw e
-      } catch (_: Throwable) {
-      }
-    }
-    val nowMs = System.currentTimeMillis()
-    if (nowMs - lastForegroundSyncMs < LocalVipVaultStore.CONFIG_TTL_MS) return
-    lastForegroundSyncMs = nowMs
-    viewModelScope.launch {
-      try {
+        if (!shouldSync) return@launch
+
         val cfg = repo.fetchGlobalConfigOnce(force = false)
         globalConfigFlow.value = cfg
         applyTerminalBufferConfig(cfg)
@@ -585,7 +614,7 @@ class PyRunnerViewModel(
   }
 
   private fun syncAdminLockoutFromServer() {
-    viewModelScope.launch {
+    viewModelScope.launch(Dispatchers.IO) {
       adminLockoutStatusFlow.value = repo.syncAndCheckAdminLockoutStatus(deviceShieldId)
     }
   }
@@ -1001,7 +1030,7 @@ class PyRunnerViewModel(
   }
 
   fun checkPendingGoogleLogin() {
-    viewModelScope.launch {
+    viewModelScope.launch(Dispatchers.IO) {
       try {
         consumePendingGoogleAuthIfAny(
           repo = repo,
@@ -1010,7 +1039,7 @@ class PyRunnerViewModel(
             handleAdminSignedIn(email = email, isGoogle = true)
           },
           onNotAdmin = { attemptedEmail ->
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
               val nextLock = repo.recordFailedAdminLoginAttempt(
                 deviceId = deviceShieldId,
                 deviceName = deviceName,
@@ -2428,7 +2457,9 @@ class PyRunnerViewModel(
   }
 
   fun refreshOverlayPermission() {
-    overlayPermissionFlow.value = Settings.canDrawOverlays(app)
+    viewModelScope.launch(Dispatchers.IO) {
+      overlayPermissionFlow.value = runCatching { Settings.canDrawOverlays(app) }.getOrDefault(false)
+    }
   }
 
   fun onCommandInputChange(value: String) {
@@ -2546,6 +2577,7 @@ class PyRunnerViewModel(
     val progressText: String,
     val progressFraction: Float,
     val errorDetail: String,
+    val isOverlayHidden: Boolean,
   )
 
   private data class VipPortalUiSnapshot(

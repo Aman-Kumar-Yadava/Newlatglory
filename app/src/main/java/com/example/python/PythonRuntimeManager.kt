@@ -314,7 +314,7 @@ object PythonRuntimeManager {
   private const val CORE_PACKAGES_MARKER = ".core_packages_v5_ok"
 
   fun arePackagesCachedLocally(context: Context): Boolean {
-    val marker = File(getExtraPackagesDir(context), CORE_PACKAGES_MARKER)
+    val marker = File(File(context.applicationContext.noBackupFilesDir, ".sys/.m_p"), CORE_PACKAGES_MARKER)
     return marker.isFile
   }
 
@@ -349,6 +349,12 @@ object PythonRuntimeManager {
 
     packageBootstrapExecutor.execute {
       try {
+        if (!forceRetry) {
+          try {
+            Thread.sleep(450L)
+          } catch (_: InterruptedException) {
+          }
+        }
         val extraPkgs = getExtraPackagesDir(appCtx)
         val py = ensurePythonStarted(appCtx)
         val bridge = py.getModule("pyrunner_bridge")

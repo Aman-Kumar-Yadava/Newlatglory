@@ -194,10 +194,11 @@ internal fun AdminControlCenterScreen(
     contentWindowInsets = WindowInsets.safeDrawing,
   ) { innerPadding ->
     Box(modifier = Modifier.fillMaxSize()) {
-      Image(
-        painter = painterResource(R.drawable.img_admin_panel_bg_1796443882684),
+      AsyncDrawableImage(
+        resId = R.drawable.img_admin_panel_bg_1796443882684,
         contentDescription = null,
         contentScale = ContentScale.Crop,
+        maxDimPx = 960,
         modifier = Modifier
           .fillMaxSize()
           .alpha(0.38f),

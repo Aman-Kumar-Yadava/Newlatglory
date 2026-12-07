@@ -210,10 +210,11 @@ internal fun VipAnimatedWingsCrest(
         },
       contentAlignment = Alignment.Center,
     ) {
-      Image(
-        painter = painterResource(R.drawable.img_a9x_emblem),
+      AsyncDrawableImage(
+        resId = R.drawable.img_a9x_emblem,
         contentDescription = stringResource(R.string.cd_vip),
         contentScale = ContentScale.Crop,
+        maxDimPx = 256,
         modifier = Modifier
           .size(60.dp)
           .clip(CircleShape),

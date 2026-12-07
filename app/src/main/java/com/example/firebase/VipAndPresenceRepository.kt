@@ -48,21 +48,48 @@ sealed class VipActivationFailure(message: String) : Exception(message) {
 
 class VipAndPresenceRepository(
   context: Context,
-  private val db: FirebaseFirestore,
-  private val auth: FirebaseAuth = Firebase.auth,
+  private val providedDb: FirebaseFirestore? = null,
+  private val providedAuth: FirebaseAuth? = null,
 ) {
-  constructor(context: Context) : this(
-    context = context.applicationContext,
-    db = PersonalVaultLoader.getFirestore(context.applicationContext),
-  )
 
   private val appContext: Context = context.applicationContext
-  private val random = SecureRandom()
-  private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-  private val vaultStore = LocalVipVaultStore(appContext)
+  private val db: FirebaseFirestore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    providedDb ?: PersonalVaultLoader.getFirestore(appContext)
+  }
+  private val auth: FirebaseAuth by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    providedAuth ?: run {
+      PersonalVaultLoader.ensureFirebaseInitialized(appContext)
+      Firebase.auth
+    }
+  }
+  private val random by lazy(LazyThreadSafetyMode.NONE) { SecureRandom() }
+  private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+  }
+  private val vaultStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    LocalVipVaultStore(appContext)
+  }
 
   @Volatile
-  private var cachedOnlineSession: AdminSessionHandle? = loadPersistedSession()
+  private var sessionLoaded: Boolean = false
+
+  @Volatile
+  private var _cachedOnlineSession: AdminSessionHandle? = null
+
+  private val cachedOnlineSession: AdminSessionHandle?
+    get() = ensureSessionLoaded()
+
+  private fun ensureSessionLoaded(): AdminSessionHandle? {
+    if (!sessionLoaded) {
+      synchronized(this) {
+        if (!sessionLoaded) {
+          _cachedOnlineSession = loadPersistedSession()
+          sessionLoaded = true
+        }
+      }
+    }
+    return _cachedOnlineSession
+  }
 
   private fun loadPersistedSession(): AdminSessionHandle? {
     val sid = prefs.getString(KEY_SESSION_ID, "").orEmpty()
@@ -77,7 +104,8 @@ class VipAndPresenceRepository(
   }
 
   private fun persistOnlineSession(handle: AdminSessionHandle?) {
-    cachedOnlineSession = handle
+    _cachedOnlineSession = handle
+    sessionLoaded = true
     if (handle == null) {
       prefs.edit()
         .remove(KEY_SESSION_ID)
@@ -95,7 +123,7 @@ class VipAndPresenceRepository(
     }
   }
 
-  fun currentOnlineSession(): AdminSessionHandle? = cachedOnlineSession
+  fun currentOnlineSession(): AdminSessionHandle? = ensureSessionLoaded()
 
   private fun sha256Hex(input: String): String {
     val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
